@@ -332,3 +332,14 @@ export function ScallopedGradeBadge({
         </div>
     );
 }
+
+export function StarIcon({ size = 15, color }: { size?: number; color: string }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 24 24" style={{ flexShrink: 0 }}>
+            <path
+                fill={color}
+                d="M12 2.4l2.92 5.92 6.53.95-4.72 4.6 1.12 6.5L12 17.3l-5.85 3.07 1.12-6.5-4.72-4.6 6.53-.95L12 2.4z"
+            />
+        </svg>
+    );
+}
