@@ -9,7 +9,7 @@ import {
 import { SatoriCardContext } from "presentation/cards/satori/SatoriCardContext";
 import { buildMd3Palette } from "presentation/cards/satori/Md3Palette";
 
-const BACKGROUND_WIDTH = PROFILE_CARD_WIDTH * 2;
+const BACKGROUND_WIDTH = PROFILE_CARD_WIDTH;
 const AVATAR_WIDTH = 240;
 
 export class ProfileCardRenderer {

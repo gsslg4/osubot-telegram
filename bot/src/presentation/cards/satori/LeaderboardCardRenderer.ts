@@ -25,7 +25,7 @@ export class LeaderboardCardRenderer {
     async render(leaderboard: ILeaderboardResult, l: ILocalizer, startNumber: number): Promise<Buffer> {
         const map = leaderboard.map;
         const [headerCover, rows] = await Promise.all([
-            this.context.prepareImage(map.coverUrl, CARD_WIDTH * 2, true),
+            this.context.prepareImage(map.coverUrl, CARD_WIDTH, true),
             Promise.all(leaderboard.scores.map((entry, index) => this.buildRow(entry, map, startNumber + index))),
         ]);
 

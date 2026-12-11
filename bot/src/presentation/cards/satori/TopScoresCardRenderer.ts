@@ -31,7 +31,7 @@ export class TopScoresCardRenderer {
         startNumber: number = 1
     ): Promise<Buffer> {
         const [banner, builtRows] = await Promise.all([
-            this.context.prepareImage(user.profileBackgroundUrl, CARD_WIDTH * 2, true),
+            this.context.prepareImage(user.profileBackgroundUrl, CARD_WIDTH, true),
             Promise.all(
                 scores.map((score, index) =>
                     this.buildRow(score, maps[index], startNumber + index, index === 0)

@@ -157,7 +157,6 @@ export function OsuProfileCard({ user, labels, serverName, avatar, background, p
                             border: `4px solid ${p.surfaceLowest}`,
                             overflow: "hidden",
                             flexShrink: 0,
-                            boxShadow: "0 10px 26px rgba(0, 0, 0, 0.48)",
                         }}
                     >
                         {avatar ? (
@@ -208,7 +207,6 @@ export function OsuProfileCard({ user, labels, serverName, avatar, background, p
                                     whiteSpace: "nowrap",
                                     overflow: "hidden",
                                     textOverflow: "ellipsis",
-                                    textShadow: "0 2px 12px rgba(0, 0, 0, 0.6)",
                                 }}
                             >
                                 {user.nickname}
@@ -276,7 +274,6 @@ export function OsuProfileCard({ user, labels, serverName, avatar, background, p
                             padding: "14px 22px",
                             minWidth: 196,
                             flexShrink: 0,
-                            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.36)",
                         }}
                     >
                         <span

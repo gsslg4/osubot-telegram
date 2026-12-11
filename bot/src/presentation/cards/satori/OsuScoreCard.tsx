@@ -133,7 +133,6 @@ export function OsuScoreCard({ model, palette }: IScoreCardProps) {
                                 whiteSpace: "nowrap",
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
-                                textShadow: "0 2px 12px rgba(0, 0, 0, 0.65)",
                             }}
                         >
                             {model.title}

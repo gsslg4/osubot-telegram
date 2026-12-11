@@ -8,7 +8,7 @@ import { buildMd3Palette } from "presentation/cards/satori/Md3Palette";
 import { BanchoPerformanceCalculator } from "games/osu/performance/bancho/BanchoPerformanceCalculator";
 import { Util } from "shared/Util";
 
-const COVER_WIDTH = BEATMAP_CARD_WIDTH * 2;
+const COVER_WIDTH = BEATMAP_CARD_WIDTH;
 const INFO_ACCURACIES = [0.95, 0.98, 0.99, 1];
 
 interface IBeatmapNumbers {
