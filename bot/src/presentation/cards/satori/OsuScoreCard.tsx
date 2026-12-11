@@ -6,6 +6,7 @@ import {
     MD3_FONT,
     Md3Pill,
     ScallopedGradeBadge,
+    StarIcon,
     WIDE_CHAR_RE,
 } from "presentation/cards/satori/Md3Primitives";
 
@@ -381,17 +382,21 @@ export function OsuScoreCard({ model, palette }: IScoreCardProps) {
                     <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
                         {model.facts.map((fact) => (
                             <div key={fact.label} style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                                <span
-                                    style={{
-                                        fontSize: 14,
-                                        fontWeight: 800,
-                                        color: p.onSurfaceVariant,
-                                        fontFamily: MD3_FONT,
-                                        lineHeight: 1,
-                                    }}
-                                >
-                                    {fact.label}
-                                </span>
+                                {fact.label === "★" ? (
+                                    <StarIcon size={15} color={p.primary} />
+                                ) : (
+                                    <span
+                                        style={{
+                                            fontSize: 14,
+                                            fontWeight: 800,
+                                            color: p.onSurfaceVariant,
+                                            fontFamily: MD3_FONT,
+                                            lineHeight: 1,
+                                        }}
+                                    >
+                                        {fact.label}
+                                    </span>
+                                )}
                                 <span
                                     style={{
                                         fontSize: 15,

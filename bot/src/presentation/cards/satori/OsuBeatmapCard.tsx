@@ -5,6 +5,7 @@ import {
     BentoTile,
     MD3_FONT,
     Md3Pill,
+    StarIcon,
     WIDE_CHAR_RE,
     WavyProgressBar,
 } from "presentation/cards/satori/Md3Primitives";
@@ -149,17 +150,45 @@ export function OsuBeatmapCard({ model, palette }: IBeatmapCardProps) {
                     </span>
 
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-                        {pillFacts.map((fact, idx) => (
-                            <Md3Pill
-                                key={fact.label}
-                                text={`${fact.label} ${fact.value}`}
-                                bg={idx === 0 ? p.tertiaryContainer : hexWithAlpha(p.surfaceLowest, 0.78)}
-                                color={idx === 0 ? p.onTertiaryContainer : p.onSurface}
-                                border={idx === 0 ? undefined : p.outlineVariant}
-                                height={26}
-                                fontSize={14}
-                            />
-                        ))}
+                        {pillFacts.map((fact, idx) =>
+                            fact.label === "★" ? (
+                                <div
+                                    key={fact.label}
+                                    style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        gap: 6,
+                                        height: 26,
+                                        padding: "0 12px",
+                                        borderRadius: 999,
+                                        background: p.tertiaryContainer,
+                                    }}
+                                >
+                                    <StarIcon size={14} color={p.onTertiaryContainer} />
+                                    <span
+                                        style={{
+                                            fontSize: 14,
+                                            fontWeight: 800,
+                                            color: p.onTertiaryContainer,
+                                            fontFamily: MD3_FONT,
+                                            lineHeight: 1,
+                                        }}
+                                    >
+                                        {fact.value}
+                                    </span>
+                                </div>
+                            ) : (
+                                <Md3Pill
+                                    key={fact.label}
+                                    text={`${fact.label} ${fact.value}`}
+                                    bg={idx === 0 ? p.tertiaryContainer : hexWithAlpha(p.surfaceLowest, 0.78)}
+                                    color={idx === 0 ? p.onTertiaryContainer : p.onSurface}
+                                    border={idx === 0 ? undefined : p.outlineVariant}
+                                    height={26}
+                                    fontSize={14}
+                                />
+                            )
+                        )}
                         {model.status ? (
                             <Md3Pill
                                 text={model.status}
