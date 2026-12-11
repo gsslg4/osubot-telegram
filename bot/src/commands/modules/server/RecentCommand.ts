@@ -31,15 +31,16 @@ export class RecentCommand extends ServerCommand {
                 let targetArg = "";
 
                 if (self.module.api.getUserRecentListById) {
-                    if (self.user.username) {
+                    if (self.user.username?.startsWith("id:")) {
+                        resolvedUserId = self.user.username.slice(3);
+                    } else if (self.user.username) {
                         const user = await self.module.api.getUser(self.user.username, mode);
                         resolvedUserId = user.id;
-                        targetArg = ` ${user.nickname}`;
                     } else {
                         resolvedUserId = self.user.id || self.user.dbUser.game_id;
-                        if (self.user.id) {
-                            targetArg = ` #${self.user.id}`;
-                        }
+                    }
+                    if (resolvedUserId !== undefined) {
+                        targetArg = ` id:${resolvedUserId}`;
                     }
                     const list = await self.module.api.getUserRecentListById(
                         resolvedUserId,
