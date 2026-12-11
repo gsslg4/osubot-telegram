@@ -98,6 +98,9 @@ export class ApplicationRuntime implements IBotRuntime {
         user: "s u",
         recent: "s r",
         top_scores: "s t",
+        muser: "m u",
+        mrecent: "m r",
+        mtop: "m t",
         chat_leaderboard: "s chat -std",
         chat_leaderboard_mania: "s chat -mania",
         chat_leaderboard_taiko: "s chat -taiko",
@@ -333,9 +336,13 @@ export class ApplicationRuntime implements IBotRuntime {
         }
     }
 
-    getRateLimitKey(ctx: IMessageContext): string {
+    isCommandContext(ctx: IMessageContext): boolean {
         const hasPendingCallback = this.pendingCallbacks.has(this.createCallbackTicket(ctx));
-        const isCommand = hasPendingCallback || this.modules.some((module) => !!module.checkContext(ctx));
+        return hasPendingCallback || this.modules.some((module) => !!module.checkContext(ctx));
+    }
+
+    getRateLimitKey(ctx: IMessageContext): string {
+        const isCommand = this.isCommandContext(ctx);
         const ticket = isCommand ? "command" : `${Date.now()}:${Math.random()}:${this.totalMessages}`;
         return `${ctx.platform}:${ctx.externalSenderId}:${ticket}`;
     }
@@ -428,6 +435,17 @@ export class ApplicationRuntime implements IBotRuntime {
             throw new Error("No server modules are registered");
         }
 
+        // Optional action keyword: "r" / "recent" / "rs" or "t" / "top"
+        let action: "profile" | "recent" | "top" = "profile";
+        const firstWord = words[0]?.toLowerCase();
+        if (firstWord && ["r", "rs", "recent", "к"].includes(firstWord)) {
+            action = "recent";
+            words.shift();
+        } else if (firstWord && ["t", "top", "е"].includes(firstWord)) {
+            action = "top";
+            words.shift();
+        }
+
         // An explicit prefix pins the lookup to one server; otherwise every
         // server is asked and whoever answers shows up in the result list.
         const requested = words.length > 0 && servers.find((module) => module.prefix.includes(words[0].toLowerCase()));
@@ -442,7 +460,7 @@ export class ApplicationRuntime implements IBotRuntime {
 
         const identity = nickname ? undefined : await this.storage.identities.resolveUser(externalUserId);
         const settled = await Promise.all(
-            targets.map((server) => this.resolveInlineUserCard(server, l, nickname, identity?.userId))
+            targets.map((server) => this.resolveInlineServerEntry(server, l, action, nickname, identity?.userId))
         );
         const found = settled.filter((entry): entry is IInlineUserResult => !!entry);
         if (found.length === 0) {
@@ -451,9 +469,10 @@ export class ApplicationRuntime implements IBotRuntime {
         return found;
     }
 
-    private async resolveInlineUserCard(
+    private async resolveInlineServerEntry(
         server: ServerModule,
         l: ILocalizer,
+        action: "profile" | "recent" | "top",
         nickname: string,
         userId?: number
     ): Promise<IInlineUserResult | undefined> {
@@ -474,6 +493,83 @@ export class ApplicationRuntime implements IBotRuntime {
                 user = await server.api.getUserById(link.game_id, mode);
             }
 
+            const prefix = server.prefix[0];
+            const profileUrl = `${server.link}/u/${user.id}`;
+
+            if (action === "recent") {
+                if (!server.api.getUserRecentById) {
+                    return undefined;
+                }
+                const recent = await server.api.getUserRecentById(user.id, mode, 1);
+                let map = recent.beatmap;
+                if (!map) {
+                    map = await server.beatmapProvider.getBeatmapById(recent.beatmapId, recent.mode);
+                    await map.applyMods(recent.mods);
+                }
+                let card: MediaFile;
+                try {
+                    card = await this.replies.inlineScoreCard(l, recent, map);
+                } catch (error) {
+                    global.logger.error(`Failed to render an inline recent card for ${server.name}`, error);
+                }
+                const beatmapUrl = map.url ?? `${server.link}/b/${map.id}`;
+                const modsStr = recent.mods?.toString() ? ` +${recent.mods.toString()}` : "";
+                return {
+                    serverName: server.name,
+                    nickname: user.nickname,
+                    title: `${user.nickname} · ${map.title} [${map.version}]`,
+                    description: `${server.name} · ${(recent.accuracy() * 100).toFixed(2)}%${modsStr} · ${recent.rank}`,
+                    text: `${user.nickname} (${server.name}) — ${map.artist} - ${map.title} [${map.version}]${modsStr}
+${beatmapUrl}`,
+                    card,
+                    urlButton: { text: l.tr("score-beatmap-link"), url: beatmapUrl },
+                    switchButtons: [
+                        { text: "Профиль", query: `${prefix} ${user.nickname}` },
+                        { text: "Топ", query: `t ${prefix} ${user.nickname}` },
+                    ],
+                };
+            }
+
+            if (action === "top") {
+                if (!server.api.getUserTopById) {
+                    return undefined;
+                }
+                const scores = await server.api.getUserTopById(user.id, mode, 5);
+                if (!scores.length) {
+                    return undefined;
+                }
+                const maps = await Promise.all(
+                    scores.map(async (score) => {
+                        if (score.beatmap) {
+                            return score.beatmap;
+                        }
+                        const bm = await server.beatmapProvider.getBeatmapById(score.beatmapId, score.mode);
+                        await bm.applyMods(score.mods);
+                        return bm;
+                    })
+                );
+                let card: MediaFile;
+                try {
+                    card = await this.replies.inlineTopScoresCard(l, user, scores, maps);
+                } catch (error) {
+                    global.logger.error(`Failed to render an inline top card for ${server.name}`, error);
+                }
+                return {
+                    serverName: server.name,
+                    nickname: user.nickname,
+                    title: `Top 5 · ${user.nickname} — ${server.name}`,
+                    description: `${Math.round(user.pp).toLocaleString()}pp · #${user.rank.total?.toLocaleString() ?? "—"}`,
+                    text: `${user.nickname} (${server.name}) — Top 5
+${profileUrl}`,
+                    card,
+                    urlButton: { text: server.name, url: profileUrl },
+                    switchButtons: [
+                        { text: "Профиль", query: `${prefix} ${user.nickname}` },
+                        { text: "Недавний", query: `r ${prefix} ${user.nickname}` },
+                    ],
+                };
+            }
+
             let card: MediaFile;
             try {
                 card = await this.replies.inlineUserCard(l, user, server.name);
@@ -487,6 +583,11 @@ export class ApplicationRuntime implements IBotRuntime {
                 description: `${Math.round(user.pp).toLocaleString()}pp · #${user.rank.total?.toLocaleString() ?? "—"} · ${user.accuracy.toFixed(2)}%`,
                 text: this.replies.userText(l, user, server.link),
                 card,
+                urlButton: { text: server.name, url: profileUrl },
+                switchButtons: [
+                    { text: "Недавний", query: `r ${prefix} ${user.nickname}` },
+                    { text: "Топ", query: `t ${prefix} ${user.nickname}` },
+                ],
             };
         } catch {
             // A server that does not know this player simply drops out of the list.

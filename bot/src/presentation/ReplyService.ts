@@ -95,6 +95,19 @@ export class ReplyService {
         return await this.cards.generateUserCard(user, l, serverName);
     }
 
+    async inlineScoreCard(l: ILocalizer, score: IGameScore, beatmap: IBeatmap): Promise<MediaFile | undefined> {
+        return await this.cards.generateScoreCard(score, beatmap, l);
+    }
+
+    async inlineTopScoresCard(
+        l: ILocalizer,
+        user: IGameUser,
+        scores: IGameScore[],
+        maps: IBeatmap[]
+    ): Promise<MediaFile | undefined> {
+        return await this.cards.generateTopScoresCard(scores, maps, user, l, 1);
+    }
+
     userText(l: ILocalizer, user: IGameUser, serverBase: string): string {
         return this.templates.User(l, user, serverBase);
     }

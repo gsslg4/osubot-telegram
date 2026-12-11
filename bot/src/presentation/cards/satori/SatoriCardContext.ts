@@ -5,21 +5,17 @@ import path from "node:path";
 import sharp from "sharp";
 import { runtimePaths } from "application/RuntimePaths";
 import { downloadRemoteImage } from "infrastructure/http/RemoteImage";
+import { extractSeedFromImage } from "presentation/cards/satori/Md3Palette";
 
 const IMAGE_TIMEOUT_MS = 4000;
-
-// Рисуем в 2x: в Телеграме на телефоне карточка иначе мылится.
 const RENDER_SCALE = 2;
 
-// В ассетах лежит по одному начертанию на семейство, поэтому один и тот же
-// файл регистрируется на все используемые веса — иначе satori не найдёт
-// 800/900 и свалится на чужой шрифт.
-const FONT_WEIGHTS = [400, 700, 800, 900] as const;
-
-const FONT_FILES: Array<{ name: string; file: string }> = [
-    { name: "Torus", file: "Torus.ttf" },
-    { name: "Mulish", file: "Mulish.ttf" },
-    { name: "NotoSansSC", file: "NotoSansSC-Regular.ttf" },
+const FONT_SPECS: Array<{ name: string; file: string; weights: readonly number[] }> = [
+    { name: "Nunito", file: "Nunito-Medium.ttf", weights: [400, 500] },
+    { name: "Nunito", file: "Nunito-Bold.ttf", weights: [700] },
+    { name: "Nunito", file: "Nunito-ExtraBold.ttf", weights: [800] },
+    { name: "Nunito", file: "Nunito-Black.ttf", weights: [900] },
+    { name: "NotoSansSC", file: "NotoSansSC-Regular.ttf", weights: [400, 700, 800, 900] },
 ];
 
 type SatoriFont = Parameters<typeof satori>[1]["fonts"][number];
@@ -33,15 +29,16 @@ export class SatoriCardContext {
         return Buffer.from(new Resvg(svg, { fitTo: { mode: "width", value: width * RENDER_SCALE } }).render().asPng());
     }
 
-    /**
-     * Картинки отдаются satori уже как data URI: если тянуть их по ссылке
-     * внутри рендера, недоступная картинка роняет карточку целиком. Не
-     * скачалось за таймаут — возвращаем undefined, компонент нарисует заглушку.
-     *
-     * Попутно приводим к PNG и ужимаем до нужной ширины: с серверов приходит
-     * что угодно вплоть до webp, а инлайнить полноразмерный фон незачем.
-     */
     async toDataUri(url: string | undefined, width: number): Promise<string | undefined> {
+        const prepared = await this.prepareImage(url, width, false);
+        return prepared?.dataUri;
+    }
+
+    async prepareImage(
+        url: string | undefined,
+        width: number,
+        withSeed: boolean = true
+    ): Promise<{ dataUri: string; seed?: number } | undefined> {
         if (!url) {
             return undefined;
         }
@@ -55,11 +52,14 @@ export class SatoriCardContext {
             if (!image?.length) {
                 return undefined;
             }
-            const png = await sharp(image)
-                .resize({ width, withoutEnlargement: true })
-                .png({ compressionLevel: 6 })
-                .toBuffer();
-            return `data:image/png;base64,${png.toString("base64")}`;
+            const [png, seed] = await Promise.all([
+                sharp(image).resize({ width, withoutEnlargement: true }).png({ compressionLevel: 6 }).toBuffer(),
+                withSeed ? extractSeedFromImage(image) : Promise.resolve(undefined),
+            ]);
+            return {
+                dataUri: `data:image/png;base64,${png.toString("base64")}`,
+                seed,
+            };
         } catch (error) {
             global.logger.warn(`Failed to prepare a card image from ${url}`, error);
             return undefined;
@@ -72,16 +72,16 @@ export class SatoriCardContext {
         }
 
         const loaded: SatoriFont[] = [];
-        for (const font of FONT_FILES) {
+        for (const spec of FONT_SPECS) {
             let data: Buffer;
             try {
-                data = await fs.readFile(path.join(runtimePaths.assets, font.file));
+                data = await fs.readFile(path.join(runtimePaths.assets, spec.file));
             } catch (error) {
-                global.logger.error(`Card font '${font.file}' is missing`, error);
+                global.logger.error(`Card font '${spec.file}' is missing`, error);
                 continue;
             }
-            for (const weight of FONT_WEIGHTS) {
-                loaded.push({ name: font.name, data, weight, style: "normal" } as SatoriFont);
+            for (const weight of spec.weights) {
+                loaded.push({ name: spec.name, data, weight, style: "normal" } as SatoriFont);
             }
         }
 

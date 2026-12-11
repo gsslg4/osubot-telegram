@@ -1,4 +1,4 @@
-import { Bot as TelegramBot, BotError, GrammyError, HttpError } from "grammy";
+import { Bot as TelegramBot, BotError, GrammyError, HttpError, InlineKeyboard } from "grammy";
 import { autoRetry } from "@grammyjs/auto-retry";
 import { chatMemberFilter } from "@grammyjs/chat-members";
 import { run, RunnerHandle } from "@grammyjs/runner";
@@ -21,6 +21,7 @@ import { IInlineUserResult } from "application/IInlineUserResult";
 import { MediaFile } from "core/MediaFile";
 import { Language } from "core/Language";
 import { localizeError } from "core/errors/localizeError";
+import { UserNotFoundError } from "core/errors/UserNotFoundError";
 
 const INLINE_CACHE_SECONDS = 30;
 
@@ -104,6 +105,7 @@ export class TelegramBotAdapter implements IPlatformAdapter {
             await this.startPolling();
         }
 
+        await this.registerBotCommands();
         global.logger.info(`Telegram Bot started as @${this.me.username} (${this.me.first_name})`);
         return this.me;
     }
@@ -198,7 +200,12 @@ export class TelegramBotAdapter implements IPlatformAdapter {
         });
         this.tg.on("message", async (ctx) => {
             if (!ctx.from.is_bot) {
-                await this.runtime.handleMessage(this.buildContext(ctx));
+                const context = this.buildContext(ctx);
+                if (this.runtime.isCommandContext(context)) {
+                    await this.withTypingAction(ctx, () => this.runtime.handleMessage(context));
+                } else {
+                    await this.runtime.handleMessage(context);
+                }
             }
         });
         this.tg.on("inline_query", async (ctx) => {
@@ -215,6 +222,17 @@ export class TelegramBotAdapter implements IPlatformAdapter {
         try {
             results = await this.runtime.buildInlineUserCards(this.platform, ctx.inlineQuery.from.id, l, query);
         } catch (error) {
+            if (error instanceof UserNotFoundError && query.trim().length === 0) {
+                await ctx.answerInlineQuery([], {
+                    cache_time: 0,
+                    is_personal: true,
+                    button: {
+                        text: language === "ru" ? "Привязать osu! аккаунт" : "Link osu! account",
+                        start_parameter: "onboarding",
+                    },
+                });
+                return;
+            }
             await ctx.answerInlineQuery(
                 [
                     {
@@ -236,8 +254,19 @@ export class TelegramBotAdapter implements IPlatformAdapter {
         }
 
         const answers: InlineQueryResult[] = results.map((result, index) => {
-            const title = `${result.nickname} — ${result.serverName}`;
+            const title = result.title ?? `${result.nickname} — ${result.serverName}`;
             const cardUrl = this.inlineCardUrl(result.card);
+            const kb = new InlineKeyboard();
+            if (result.urlButton) {
+                kb.url(result.urlButton.text, result.urlButton.url);
+            }
+            if (result.switchButtons?.length) {
+                for (const sw of result.switchButtons) {
+                    kb.switchInlineCurrent(sw.text, sw.query);
+                }
+            }
+            const replyMarkup = result.urlButton || result.switchButtons?.length ? kb : undefined;
+
             if (cardUrl) {
                 return {
                     type: "photo",
@@ -247,6 +276,7 @@ export class TelegramBotAdapter implements IPlatformAdapter {
                     title,
                     description: result.description,
                     caption: result.text,
+                    reply_markup: replyMarkup,
                 };
             }
             return {
@@ -255,6 +285,7 @@ export class TelegramBotAdapter implements IPlatformAdapter {
                 title,
                 description: result.description,
                 input_message_content: { message_text: result.text },
+                reply_markup: replyMarkup,
             };
         });
 
@@ -278,8 +309,55 @@ export class TelegramBotAdapter implements IPlatformAdapter {
         for (const [command, alias] of Object.entries(this.runtime.commandAliases)) {
             this.tg.command(command, async (ctx) => {
                 const sourceCommand = ctx.message.text.split(/\s+/)[0];
-                await this.runtime.handleCommandAlias(this.buildContext(ctx as TgContext), sourceCommand, alias);
+                await this.withTypingAction(ctx as TgContext, () =>
+                    this.runtime.handleCommandAlias(this.buildContext(ctx as TgContext), sourceCommand, alias)
+                );
             });
+        }
+    }
+
+    private async withTypingAction(ctx: TgContext, action: () => Promise<void>): Promise<void> {
+        const sendTyping = () => {
+            void ctx.replyWithChatAction("typing").catch(() => {});
+        };
+        sendTyping();
+        const timer = setInterval(sendTyping, 4500);
+        try {
+            await action();
+        } finally {
+            clearInterval(timer);
+        }
+    }
+
+    private async registerBotCommands(): Promise<void> {
+        try {
+            await this.tg.api.setMyCommands([
+                { command: "user", description: "osu! profile card (Bancho)" },
+                { command: "recent", description: "Recent plays with pagination (Bancho)" },
+                { command: "top_scores", description: "Top scores (Bancho)" },
+                { command: "muser", description: "Morasooma profile card" },
+                { command: "mrecent", description: "Morasooma recent plays" },
+                { command: "mtop", description: "Morasooma top scores" },
+                { command: "chat_leaderboard", description: "Chat leaderboard" },
+                { command: "settings", description: "Bot settings" },
+                { command: "help", description: "Commands and help" },
+            ]);
+            await this.tg.api.setMyCommands(
+                [
+                    { command: "user", description: "Профиль osu! (Bancho)" },
+                    { command: "recent", description: "Недавние скоры (Bancho)" },
+                    { command: "top_scores", description: "Топ скоры (Bancho)" },
+                    { command: "muser", description: "Профиль Morasooma" },
+                    { command: "mrecent", description: "Недавние скоры Morasooma" },
+                    { command: "mtop", description: "Топ скоры Morasooma" },
+                    { command: "chat_leaderboard", description: "Топ чата" },
+                    { command: "settings", description: "Настройки бота" },
+                    { command: "help", description: "Помощь и список команд" },
+                ],
+                { language_code: "ru" }
+            );
+        } catch (error) {
+            global.logger.warn("Failed to register Telegram bot commands", error);
         }
     }
 

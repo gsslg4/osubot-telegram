@@ -2,17 +2,19 @@ import { ILocalizer } from "localization/ILocalizer";
 import { IGameScore } from "games/scores/IGameScore";
 import { IBeatmap } from "games/IBeatmap";
 import { IScoreCardModel } from "presentation/cards/satori/IScoreCardModel";
-import { OsuScoreCard } from "presentation/cards/satori/OsuScoreCard";
+import {
+    OsuScoreCard,
+    SCORE_CARD_HEIGHT,
+    SCORE_CARD_WIDTH,
+} from "presentation/cards/satori/OsuScoreCard";
 import { SatoriCardContext } from "presentation/cards/satori/SatoriCardContext";
+import { buildMd3Palette } from "presentation/cards/satori/Md3Palette";
 import { BanchoPerformanceCalculator } from "games/osu/performance/bancho/BanchoPerformanceCalculator";
 import { resolveScorePp, shouldDisplayPpEstimate } from "games/osu/performance/PPDisplay";
 import { Util } from "shared/Util";
 
-const CARD_WIDTH = 1000;
-const CARD_HEIGHT = 520;
-const COVER_WIDTH = CARD_WIDTH * 2;
+const COVER_WIDTH = SCORE_CARD_WIDTH * 2;
 
-// OsuBeatmapStats не экспортируется, а нужны только числа для подписей.
 interface IBeatmapNumbers {
     stars?: number;
     bpm?: number;
@@ -27,9 +29,14 @@ export class ScoreCardRenderer {
     constructor(private readonly context: SatoriCardContext) {}
 
     async render(score: IGameScore, beatmap: IBeatmap, l: ILocalizer): Promise<Buffer> {
-        const cover = await this.context.toDataUri(beatmap.coverUrl, COVER_WIDTH);
-        const model = await this.buildModel(score, beatmap, l, cover);
-        return await this.context.toPng(OsuScoreCard({ model }), CARD_WIDTH, CARD_HEIGHT);
+        const preparedCover = await this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true);
+        const palette = await buildMd3Palette(preparedCover?.seed);
+        const model = await this.buildModel(score, beatmap, l, preparedCover?.dataUri);
+        return await this.context.toPng(
+            OsuScoreCard({ model, palette }),
+            SCORE_CARD_WIDTH,
+            SCORE_CARD_HEIGHT
+        );
     }
 
     private async buildModel(

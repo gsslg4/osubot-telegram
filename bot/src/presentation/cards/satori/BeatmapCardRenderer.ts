@@ -4,14 +4,13 @@ import { IBeatmapCardModel } from "presentation/cards/satori/IBeatmapCardModel";
 import { IPerformanceRequest } from "games/osu/performance/IPerformanceRequest";
 import { BEATMAP_CARD_HEIGHT, BEATMAP_CARD_WIDTH, OsuBeatmapCard } from "presentation/cards/satori/OsuBeatmapCard";
 import { SatoriCardContext } from "presentation/cards/satori/SatoriCardContext";
+import { buildMd3Palette } from "presentation/cards/satori/Md3Palette";
 import { BanchoPerformanceCalculator } from "games/osu/performance/bancho/BanchoPerformanceCalculator";
 import { Util } from "shared/Util";
 
 const COVER_WIDTH = BEATMAP_CARD_WIDTH * 2;
-
 const INFO_ACCURACIES = [0.95, 0.98, 0.99, 1];
 
-// OsuBeatmapStats не экспортируется, а нужны только числа для подписей.
 interface IBeatmapNumbers {
     stars?: number;
     bpm?: number;
@@ -66,11 +65,16 @@ export class BeatmapCardRenderer {
             parts.push(`${args.miss} ${l.tr("score-misses")}`);
         }
 
-        return await this.draw(beatmap, [{ label: "PP", value: result.pp.toFixed(0) }], parts.join(" · "));
+        return await this.draw(
+            beatmap,
+            [{ label: "PP", value: result.pp.toFixed(0) }],
+            parts.length > 0 ? parts.join(" · ") : undefined
+        );
     }
 
     private async draw(beatmap: IBeatmap, pp: IBeatmapCardModel["pp"], note?: string): Promise<Buffer> {
-        const cover = await this.context.toDataUri(beatmap.coverUrl, COVER_WIDTH);
+        const preparedCover = await this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true);
+        const palette = await buildMd3Palette(preparedCover?.seed);
         const stats = beatmap.stats as unknown as IBeatmapNumbers;
 
         const facts: IBeatmapCardModel["facts"] = [];
@@ -84,8 +88,8 @@ export class BeatmapCardRenderer {
             facts.push({ label: "LEN", value: Util.formatBeatmapLength(stats.length) });
         }
         for (const [label, value] of [
-            ["AR", stats?.ar],
             ["CS", stats?.cs],
+            ["AR", stats?.ar],
             ["OD", stats?.od],
             ["HP", stats?.hp],
         ] as const) {
@@ -104,9 +108,13 @@ export class BeatmapCardRenderer {
             facts,
             pp,
             note,
-            cover,
+            cover: preparedCover?.dataUri,
         };
 
-        return await this.context.toPng(OsuBeatmapCard({ model }), BEATMAP_CARD_WIDTH, BEATMAP_CARD_HEIGHT);
+        return await this.context.toPng(
+            OsuBeatmapCard({ model, palette }),
+            BEATMAP_CARD_WIDTH,
+            BEATMAP_CARD_HEIGHT
+        );
     }
 }

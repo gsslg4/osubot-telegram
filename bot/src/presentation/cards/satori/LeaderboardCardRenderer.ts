@@ -4,8 +4,15 @@ import { ILeaderboardEntry } from "games/leaderboards/ILeaderboardEntry";
 import { IBeatmap } from "games/IBeatmap";
 import { IScoreListCardModel } from "presentation/cards/satori/IScoreListCardModel";
 import { IScoreListRow } from "presentation/cards/satori/IScoreListRow";
-import { CARD_PADDING, HEADER_HEIGHT, OsuScoreListCard, ROW_HEIGHT } from "presentation/cards/satori/OsuScoreListCard";
+import {
+    CARD_PADDING,
+    HEADER_HEIGHT,
+    OsuScoreListCard,
+    ROW_GAP,
+    ROW_HEIGHT,
+} from "presentation/cards/satori/OsuScoreListCard";
 import { SatoriCardContext } from "presentation/cards/satori/SatoriCardContext";
+import { buildMd3Palette } from "presentation/cards/satori/Md3Palette";
 import { BanchoPerformanceCalculator } from "games/osu/performance/bancho/BanchoPerformanceCalculator";
 import { resolveScorePp, shouldDisplayPpEstimate } from "games/osu/performance/PPDisplay";
 import { Util } from "shared/Util";
@@ -17,9 +24,12 @@ export class LeaderboardCardRenderer {
 
     async render(leaderboard: ILeaderboardResult, l: ILocalizer, startNumber: number): Promise<Buffer> {
         const map = leaderboard.map;
-        const rows = await Promise.all(
-            leaderboard.scores.map((entry, index) => this.buildRow(entry, map, startNumber + index))
-        );
+        const [headerCover, rows] = await Promise.all([
+            this.context.prepareImage(map.coverUrl, CARD_WIDTH * 2, true),
+            Promise.all(leaderboard.scores.map((entry, index) => this.buildRow(entry, map, startNumber + index))),
+        ]);
+
+        const palette = await buildMd3Palette(headerCover?.seed);
 
         const model: IScoreListCardModel = {
             header: l.tr("leaderboard-card-header"),
@@ -28,11 +38,13 @@ export class LeaderboardCardRenderer {
                 title: map.title,
                 difficulty: map.version,
             }),
+            headerCover: headerCover?.dataUri,
             rows,
         };
 
-        const height = HEADER_HEIGHT + rows.length * ROW_HEIGHT + CARD_PADDING;
-        return await this.context.toPng(OsuScoreListCard({ model, height }), CARD_WIDTH, height);
+        const gaps = Math.max(0, rows.length - 1) * ROW_GAP;
+        const height = HEADER_HEIGHT + 6 + rows.length * ROW_HEIGHT + gaps + CARD_PADDING;
+        return await this.context.toPng(OsuScoreListCard({ model, height, palette }), CARD_WIDTH, height);
     }
 
     private async buildRow(entry: ILeaderboardEntry, map: IBeatmap, place: number): Promise<IScoreListRow> {
@@ -42,7 +54,6 @@ export class LeaderboardCardRenderer {
         return {
             place: `#${place}`,
             primary: entry.user.nickname,
-            // Карта у всех строк одна, поэтому во второй строке полезнее страна.
             secondary: entry.country ?? "",
             mods: score.mods?.toString() ?? "",
             grade: score.rank,

@@ -1,29 +1,39 @@
 import { ILocalizer } from "localization/ILocalizer";
 import { IGameUser } from "games/users/IGameUser";
 import { IProfileCardLabels } from "presentation/cards/satori/IProfileCardLabels";
-import { OsuProfileCard } from "presentation/cards/satori/OsuProfileCard";
+import {
+    OsuProfileCard,
+    PROFILE_CARD_HEIGHT,
+    PROFILE_CARD_WIDTH,
+} from "presentation/cards/satori/OsuProfileCard";
 import { SatoriCardContext } from "presentation/cards/satori/SatoriCardContext";
+import { buildMd3Palette } from "presentation/cards/satori/Md3Palette";
 
-const CARD_WIDTH = 1000;
-const CARD_HEIGHT = 400;
-
-// Ширины под 2x-рендер: больше смысла не имеет, меньше — мылит.
-const BACKGROUND_WIDTH = CARD_WIDTH * 2;
-const AVATAR_WIDTH = 220;
+const BACKGROUND_WIDTH = PROFILE_CARD_WIDTH * 2;
+const AVATAR_WIDTH = 240;
 
 export class ProfileCardRenderer {
     constructor(private readonly context: SatoriCardContext) {}
 
     async render(user: IGameUser, l: ILocalizer, serverName: string): Promise<Buffer> {
         const [avatar, background] = await Promise.all([
-            this.context.toDataUri(user.profileAvatarUrl, AVATAR_WIDTH),
-            this.context.toDataUri(user.profileBackgroundUrl, BACKGROUND_WIDTH),
+            this.context.prepareImage(user.profileAvatarUrl, AVATAR_WIDTH, true),
+            this.context.prepareImage(user.profileBackgroundUrl, BACKGROUND_WIDTH, true),
         ]);
 
+        const palette = await buildMd3Palette(background?.seed ?? avatar?.seed);
+
         return await this.context.toPng(
-            OsuProfileCard({ user, labels: this.labels(l), serverName, avatar, background }),
-            CARD_WIDTH,
-            CARD_HEIGHT
+            OsuProfileCard({
+                user,
+                labels: this.labels(l),
+                serverName,
+                avatar: avatar?.dataUri,
+                background: background?.dataUri,
+                palette,
+            }),
+            PROFILE_CARD_WIDTH,
+            PROFILE_CARD_HEIGHT
         );
     }
 

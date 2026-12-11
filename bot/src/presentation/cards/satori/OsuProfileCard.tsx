@@ -1,12 +1,22 @@
-import type { CSSProperties } from "react";
 import { IGameUser } from "games/users/IGameUser";
 import { IProfileCardLabels } from "presentation/cards/satori/IProfileCardLabels";
+import { IMd3Palette } from "presentation/cards/satori/IMd3Palette";
+import { DEFAULT_MD3_PALETTE, hexWithAlpha } from "presentation/cards/satori/Md3Palette";
+import {
+    BentoTile,
+    MD3_FONT,
+    Md3Pill,
+    WIDE_CHAR_RE,
+    WavyProgressBar,
+} from "presentation/cards/satori/Md3Primitives";
 
 /*
- * Карточка профиля для satori → resvg. Холст 1000×400.
- * Ограничения satori: только flex, инлайн-стили, у каждого div с более чем
- * одним ребёнком обязателен display: flex, текст — внутри отдельного span.
+ * MD3 Expressive карточка профиля для satori → resvg. Холст 1000×430.
+ * Вариант A: Hero Banner Header + чистый вырез аватарки + segmented tonal bento + wavy level bar.
  */
+
+export const PROFILE_CARD_WIDTH = 1000;
+export const PROFILE_CARD_HEIGHT = 400;
 
 export interface IProfileCardProps {
     user: IGameUser;
@@ -14,25 +24,10 @@ export interface IProfileCardProps {
     serverName: string;
     avatar?: string;
     background?: string;
+    palette?: IMd3Palette;
 }
 
-const FONT = "Torus, Mulish, NotoSansSC";
-
-const P = {
-    base: "#18121d",
-    text: "#f6f1f8",
-    muted: "#b9adc2",
-    dim: "#7d7286",
-    pink: "#ff66ab",
-    pinkSoft: "#ff9cc8",
-    countryRank: "#ddd3e4",
-    chip: "rgba(255,255,255,0.10)",
-    line: "rgba(255,255,255,0.14)",
-    panel: "rgba(255,255,255,0.06)",
-    panelBorder: "rgba(255,255,255,0.08)",
-};
-
-const MODES = ["osu!", "osu!taiko", "osu!catch", "osu!mania"];
+const MODES = ["osu!std", "osu!taiko", "osu!catch", "osu!mania"];
 
 const GRADES: Array<[keyof NonNullable<IGameUser["grades"]>, string, string]> = [
     ["ssh", "SS", "#e4ecf6"],
@@ -42,18 +37,14 @@ const GRADES: Array<[keyof NonNullable<IGameUser["grades"]>, string, string]> = 
     ["a", "A", "#8fe04d"],
 ];
 
-// Обычный пробел: тонкого (U+2009) может не оказаться в Torus.
-const group = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+const group = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 
-const WIDE = /[⺀-鿿぀-ヿ가-힯豈-﫿＀-￯]/;
-
-// Ширина ника в em: иероглиф ≈ 1, остальное ≈ 0.62. Влезает в ~700px.
 function nickSize(nick: string): number {
     let units = 0;
     for (const ch of nick) {
-        units += WIDE.test(ch) ? 1 : 0.62;
+        units += WIDE_CHAR_RE.test(ch) ? 1 : 0.6;
     }
-    return Math.max(28, Math.min(54, Math.floor(700 / Math.max(units, 1))));
+    return Math.max(28, Math.min(46, Math.floor(470 / Math.max(units, 1))));
 }
 
 function formatPlaytime(playtime: number, labels: IProfileCardLabels): string {
@@ -62,376 +53,413 @@ function formatPlaytime(playtime: number, labels: IProfileCardLabels): string {
     return `${group(hours)}${labels.hour} ${minutes}${labels.minute}`;
 }
 
-// height вместе с padding: без border-box контент вылезает за холст.
-const FULL: CSSProperties = {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    width: 1000,
-    height: 400,
-    display: "flex",
-    boxSizing: "border-box",
-};
-
-function Chip({ text, bg = P.chip, color = P.text, dot }: { text: string; bg?: string; color?: string; dot?: string }) {
-    return (
-        <div
-            style={{
-                display: "flex",
-                alignItems: "center",
-                height: 30,
-                padding: "0 12px",
-                borderRadius: 999,
-                background: bg,
-            }}
-        >
-            {dot ? (
-                <div
-                    style={{ display: "flex", width: 8, height: 8, borderRadius: 4, background: dot, marginRight: 8 }}
-                />
-            ) : null}
-            <span style={{ fontSize: 16, fontWeight: 800, color, fontFamily: FONT, lineHeight: 1, letterSpacing: 0.3 }}>
-                {text}
-            </span>
-        </div>
-    );
-}
-
-function Label({ text }: { text: string }) {
-    return (
-        <span
-            style={{
-                fontSize: 16,
-                fontWeight: 700,
-                color: P.muted,
-                fontFamily: FONT,
-                lineHeight: 1.2,
-                whiteSpace: "nowrap",
-            }}
-        >
-            {text}
-        </span>
-    );
-}
-
-function Value({ text }: { text: string }) {
-    return (
-        <span style={{ fontSize: 26, fontWeight: 800, color: P.text, fontFamily: FONT, lineHeight: 1 }}>{text}</span>
-    );
-}
-
-function Stat({ label, children }: { label: string; children: React.ReactNode }) {
-    return (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, flexBasis: 0, minWidth: 0 }}>
-            <div style={{ display: "flex", overflow: "hidden" }}>
-                <Label text={label} />
-            </div>
-            {children}
-        </div>
-    );
-}
-
-export function OsuProfileCard({ user, labels, serverName, avatar, background }: IProfileCardProps) {
+export function OsuProfileCard({ user, labels, serverName, avatar, background, palette }: IProfileCardProps) {
+    const p = palette ?? DEFAULT_MD3_PALETTE;
     const first = (Array.from(user.nickname)[0] ?? "?").toUpperCase();
-    const ppSize = user.pp >= 10000 ? 84 : 100;
-    const rankSize = String(user.rank.total ?? 0).length >= 6 ? 54 : 64;
-    const progress = Math.max(2, Math.min(100, user.levelProgress ?? 0));
+    const ppRounded = Math.round(user.pp ?? 0);
+    const ppText = `${group(ppRounded)} pp`;
+    const ppFontSize = ppRounded >= 10000 ? 40 : 46;
+    const progress = Math.max(2, Math.min(100, Math.round(user.levelProgress ?? 0)));
+    const modeName = MODES[user.mode ?? 0] ?? "osu!std";
+    const globalRankText = user.rank.total ? `#${group(user.rank.total)}` : "—";
+    const countryRankText =
+        user.country && user.rank.country ? `${user.country.toUpperCase()} · #${group(user.rank.country)}` : undefined;
+
+    const gradeEntries = user.grades
+        ? GRADES.map(([key, label, color]) => ({
+              key,
+              label,
+              color,
+              count: user.grades?.[key] ?? 0,
+          }))
+        : [];
+
+    const hasGrades = gradeEntries.length > 0;
+    const wavyWidth = hasGrades ? 345 : 690;
 
     return (
         <div
             style={{
-                position: "relative",
                 display: "flex",
-                width: 1000,
-                height: 400,
+                flexDirection: "column",
+                width: PROFILE_CARD_WIDTH,
+                height: PROFILE_CARD_HEIGHT,
+                background: p.surfaceLowest,
+                color: p.onSurface,
+                fontFamily: MD3_FONT,
                 overflow: "hidden",
-                background: P.base,
-                fontFamily: FONT,
+                boxSizing: "border-box",
             }}
         >
-            {background ? (
-                <img src={background} width={1000} height={400} style={{ ...FULL, objectFit: "cover" }} />
-            ) : (
+            {/* Hero Banner Header */}
+            <div
+                style={{
+                    position: "relative",
+                    display: "flex",
+                    alignItems: "flex-end",
+                    width: PROFILE_CARD_WIDTH,
+                    height: 184,
+                    padding: "20px 30px 14px",
+                    boxSizing: "border-box",
+                    overflow: "hidden",
+                    background: `linear-gradient(135deg, ${p.primaryContainer} 0%, ${p.surfaceHigh} 52%, ${p.surfaceLowest} 100%)`,
+                }}
+            >
+                {background ? (
+                    <img
+                        src={background}
+                        width={PROFILE_CARD_WIDTH}
+                        height={184}
+                        style={{
+                            position: "absolute",
+                            left: 0,
+                            top: 0,
+                            width: PROFILE_CARD_WIDTH,
+                            height: 184,
+                            objectFit: "cover",
+                        }}
+                    />
+                ) : null}
+
+                {/* Smooth tonal scrim melting into surfaceLowest */}
                 <div
                     style={{
-                        ...FULL,
-                        backgroundImage: "linear-gradient(135deg, #2c1834 0%, #1a1420 55%, #121a24 100%)",
+                        position: "absolute",
+                        left: 0,
+                        top: 0,
+                        width: PROFILE_CARD_WIDTH,
+                        height: 184,
+                        display: "flex",
+                        background: `linear-gradient(180deg, ${p.scrimTop} 0%, ${p.scrimMid} 58%, ${p.scrimBottom} 100%)`,
                     }}
                 />
-            )}
 
-            <div
-                style={{
-                    ...FULL,
-                    backgroundImage:
-                        "linear-gradient(90deg, rgba(24,18,29,0.97) 0%, rgba(24,18,29,0.92) 45%, rgba(24,18,29,0.84) 100%)",
-                }}
-            />
-            <div
-                style={{
-                    ...FULL,
-                    backgroundImage: "linear-gradient(0deg, rgba(24,18,29,1) 0%, rgba(24,18,29,0) 55%)",
-                }}
-            />
-            <div
-                style={{
-                    ...FULL,
-                    height: 4,
-                    backgroundImage: "linear-gradient(90deg, #ff66ab 0%, #ff66ab 35%, rgba(255,102,171,0) 100%)",
-                }}
-            />
-
-            <div style={{ ...FULL, flexDirection: "column", padding: "28px 36px 26px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 24, height: 110 }}>
-                    {avatar ? (
-                        <img
-                            src={avatar}
-                            width={104}
-                            height={104}
-                            style={{
-                                width: 104,
-                                height: 104,
-                                borderRadius: 22,
-                                objectFit: "cover",
-                                border: "3px solid rgba(255,255,255,0.18)",
-                                flexShrink: 0,
-                            }}
-                        />
-                    ) : (
-                        <div
-                            style={{
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                flexShrink: 0,
-                                width: 104,
-                                height: 104,
-                                borderRadius: 22,
-                                border: "3px solid rgba(255,255,255,0.18)",
-                                backgroundImage: "linear-gradient(135deg, #ff66ab 0%, #8b5cf6 100%)",
-                            }}
-                        >
+                {/* Header Content */}
+                <div
+                    style={{
+                        position: "relative",
+                        display: "flex",
+                        alignItems: "center",
+                        width: "100%",
+                        gap: 20,
+                    }}
+                >
+                    {/* Clean surface-cutout avatar squircle (no gradient ring) */}
+                    <div
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 108,
+                            height: 108,
+                            borderRadius: 30,
+                            background: p.surfaceHigh,
+                            border: `4px solid ${p.surfaceLowest}`,
+                            overflow: "hidden",
+                            flexShrink: 0,
+                            boxShadow: "0 10px 26px rgba(0, 0, 0, 0.48)",
+                        }}
+                    >
+                        {avatar ? (
+                            <img
+                                src={avatar}
+                                width={100}
+                                height={100}
+                                style={{
+                                    width: 100,
+                                    height: 100,
+                                    objectFit: "cover",
+                                    borderRadius: 26,
+                                }}
+                            />
+                        ) : (
                             <span
                                 style={{
-                                    fontSize: 52,
+                                    fontSize: 44,
                                     fontWeight: 900,
-                                    color: "#ffffff",
-                                    fontFamily: FONT,
-                                    lineHeight: 1,
+                                    color: p.primary,
+                                    fontFamily: MD3_FONT,
                                 }}
                             >
                                 {first}
                             </span>
-                        </div>
-                    )}
+                        )}
+                    </div>
 
-                    <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minWidth: 0 }}>
-                        <div style={{ display: "flex" }}>
+                    {/* Nickname & Tonal Pills */}
+                    <div
+                        style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            flex: 1,
+                            minWidth: 0,
+                            gap: 10,
+                        }}
+                    >
+                        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
                             <span
                                 style={{
                                     fontSize: nickSize(user.nickname),
-                                    fontWeight: 800,
-                                    color: P.text,
-                                    fontFamily: FONT,
-                                    lineHeight: 1.1,
-                                    letterSpacing: -0.5,
+                                    fontWeight: 900,
+                                    color: "#ffffff",
+                                    fontFamily: MD3_FONT,
+                                    lineHeight: 1.05,
+                                    letterSpacing: -0.8,
                                     whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    textShadow: "0 2px 12px rgba(0, 0, 0, 0.6)",
                                 }}
                             >
                                 {user.nickname}
                             </span>
+                            {countryRankText ? (
+                                <div
+                                    style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        height: 28,
+                                        padding: "0 10px",
+                                        borderRadius: 10,
+                                        background: hexWithAlpha(p.surfaceLowest, 0.76),
+                                        border: `1px solid ${p.outlineVariant}`,
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    <span
+                                        style={{
+                                            fontSize: 15,
+                                            fontWeight: 800,
+                                            color: p.onSurface,
+                                            fontFamily: MD3_FONT,
+                                            lineHeight: 1,
+                                        }}
+                                    >
+                                        {countryRankText}
+                                    </span>
+                                </div>
+                            ) : null}
                         </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <Chip text={user.country} />
-                            <Chip text={MODES[user.mode] ?? "osu!"} />
-                            <Chip text={serverName} bg="rgba(139,92,246,0.22)" color="#d6c4ff" />
+
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <Md3Pill
+                                text={serverName}
+                                bg={p.primaryContainer}
+                                color={p.onPrimaryContainer}
+                                dot={p.primary}
+                            />
+                            <Md3Pill
+                                text={modeName}
+                                bg={p.secondaryContainer}
+                                color={p.onSecondaryContainer}
+                            />
                             {user.is_supporter ? (
-                                <Chip
+                                <Md3Pill
                                     text={labels.supporter}
-                                    bg="rgba(255,102,171,0.20)"
-                                    color={P.pinkSoft}
-                                    dot={P.pink}
+                                    bg={p.tertiaryContainer}
+                                    color={p.onTertiaryContainer}
                                 />
                             ) : null}
                         </div>
                     </div>
-                </div>
 
-                <div style={{ display: "flex", alignItems: "flex-end", gap: 36, flex: 1, paddingBottom: 22 }}>
-                    <div style={{ display: "flex", alignItems: "flex-end" }}>
+                    {/* Hero PP Container */}
+                    <div
+                        style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            alignItems: "flex-end",
+                            justifyContent: "center",
+                            background: p.primaryContainer,
+                            color: p.onPrimaryContainer,
+                            borderRadius: 30,
+                            padding: "14px 22px",
+                            minWidth: 196,
+                            flexShrink: 0,
+                            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.36)",
+                        }}
+                    >
                         <span
                             style={{
-                                fontSize: ppSize,
+                                fontSize: ppFontSize,
                                 fontWeight: 900,
-                                color: P.pink,
-                                fontFamily: FONT,
-                                lineHeight: 0.9,
-                                letterSpacing: -2,
-                            }}
-                        >
-                            {group(Math.round(user.pp))}
-                        </span>
-                        <span
-                            style={{
-                                fontSize: 38,
-                                fontWeight: 800,
-                                color: P.pinkSoft,
-                                fontFamily: FONT,
+                                color: p.onPrimaryContainer,
+                                fontFamily: MD3_FONT,
                                 lineHeight: 1,
-                                marginLeft: 8,
-                                marginBottom: 2,
+                                letterSpacing: -1.2,
+                                whiteSpace: "nowrap",
                             }}
                         >
-                            pp
+                            {ppText}
                         </span>
-                    </div>
-
-                    <div style={{ display: "flex", width: 2, height: 80, background: P.line }} />
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        <Label text={labels.globalRank} />
                         <span
                             style={{
-                                fontSize: rankSize,
-                                fontWeight: 900,
-                                color: P.text,
-                                fontFamily: FONT,
-                                lineHeight: 0.95,
-                                letterSpacing: -1,
-                            }}
-                        >
-                            {user.rank.total ? `#${group(user.rank.total)}` : "—"}
-                        </span>
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        <Label text={labels.countryRank} />
-                        <span
-                            style={{
-                                fontSize: 40,
+                                fontSize: 13,
                                 fontWeight: 800,
-                                color: P.countryRank,
-                                fontFamily: FONT,
+                                color: hexWithAlpha(p.onPrimaryContainer, 0.8),
+                                fontFamily: MD3_FONT,
                                 lineHeight: 1,
+                                letterSpacing: 1,
+                                textTransform: "uppercase",
+                                marginTop: 6,
                             }}
                         >
-                            {user.rank.country ? `#${group(user.rank.country)}` : "—"}
+                            PERFORMANCE
                         </span>
                     </div>
                 </div>
+            </div>
 
-                <div
-                    style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 24,
-                        height: 84,
-                        padding: "0 26px",
-                        borderRadius: 18,
-                        background: P.panel,
-                        border: `1px solid ${P.panelBorder}`,
-                    }}
-                >
-                    <Stat label={labels.accuracy}>
-                        <Value text={`${user.accuracy.toFixed(2)}%`} />
-                    </Stat>
-                    <Stat label={labels.playcount}>
-                        <Value text={group(user.playcount ?? 0)} />
-                    </Stat>
-                    {user.playtime ? (
-                        <Stat label={labels.playtime}>
-                            <Value text={formatPlaytime(user.playtime, labels)} />
-                        </Stat>
-                    ) : null}
-                    {user.level ? (
-                        <Stat label={labels.level}>
-                            <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
-                                <Value text={String(Math.floor(user.level))} />
-                                {user.levelProgress != null ? (
-                                    <span
-                                        style={{
-                                            fontSize: 16,
-                                            fontWeight: 700,
-                                            color: P.muted,
-                                            fontFamily: FONT,
-                                            lineHeight: 1,
-                                        }}
-                                    >
-                                        {`${user.levelProgress}%`}
-                                    </span>
-                                ) : null}
-                            </div>
-                            <div
-                                style={{
-                                    display: "flex",
-                                    width: "100%",
-                                    height: 6,
-                                    borderRadius: 3,
-                                    background: "rgba(255,255,255,0.14)",
-                                }}
-                            >
-                                <div
-                                    style={{
-                                        display: "flex",
-                                        width: `${progress}%`,
-                                        height: 6,
-                                        borderRadius: 3,
-                                        background: P.pink,
-                                    }}
-                                />
-                            </div>
-                        </Stat>
-                    ) : null}
+            {/* Tonal Bento Body */}
+            <div
+                style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    flex: 1,
+                    padding: "2px 30px 20px",
+                    gap: 14,
+                    boxSizing: "border-box",
+                }}
+            >
+                {/* Segmented Bento Row */}
+                <div style={{ display: "flex", gap: 6, width: "100%" }}>
+                    <BentoTile
+                        position="first"
+                        label={labels.globalRank}
+                        value={globalRankText}
+                        bg={p.secondaryContainer}
+                        labelColor={hexWithAlpha(p.onSecondaryContainer, 0.82)}
+                        valueColor={p.onSecondaryContainer}
+                        valueSize={28}
+                    />
+                    <BentoTile
+                        position="middle"
+                        label={labels.accuracy}
+                        value={`${(user.accuracy ?? 0).toFixed(2)}%`}
+                        bg={p.surfaceContainer}
+                        labelColor={p.onSurfaceVariant}
+                        valueColor={p.onSurface}
+                        valueSize={28}
+                    />
+                    <BentoTile
+                        position="middle"
+                        label={labels.playcount}
+                        value={group(user.playcount ?? 0)}
+                        bg={p.surfaceContainer}
+                        labelColor={p.onSurfaceVariant}
+                        valueColor={p.onSurface}
+                        valueSize={28}
+                    />
+                    <BentoTile
+                        position="last"
+                        label={labels.playtime}
+                        value={formatPlaytime(user.playtime ?? 0, labels)}
+                        bg={p.surfaceContainer}
+                        labelColor={p.onSurfaceVariant}
+                        valueColor={p.onSurface}
+                        valueSize={26}
+                    />
+                </div>
 
-                    {user.grades ? (
+                {/* Bottom Bar: Wavy Level Progress + Grades */}
+                <div style={{ display: "flex", alignItems: "center", gap: 12, width: "100%" }}>
+                    <div
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            flex: 1,
+                            height: 54,
+                            background: p.surfaceLow,
+                            borderRadius: 24,
+                            padding: "0 18px",
+                            gap: 14,
+                            boxSizing: "border-box",
+                        }}
+                    >
+                        <Md3Pill
+                            text={`${labels.level} ${Math.floor(user.level ?? 0)}`}
+                            bg={p.tertiaryContainer}
+                            color={p.onTertiaryContainer}
+                            height={32}
+                            fontSize={15}
+                        />
+                        <div style={{ display: "flex", alignItems: "center", flex: 1 }}>
+                            <WavyProgressBar
+                                progress={progress}
+                                width={wavyWidth}
+                                height={18}
+                                activeColor={p.primary}
+                                trackColor={p.surfaceHighest}
+                                strokeWidth={4.5}
+                                wavelength={22}
+                                amplitude={4.5}
+                            />
+                        </div>
+                        <span
+                            style={{
+                                fontSize: 16,
+                                fontWeight: 800,
+                                color: p.onSurfaceVariant,
+                                fontFamily: MD3_FONT,
+                                minWidth: 44,
+                                textAlign: "right",
+                            }}
+                        >
+                            {progress}%
+                        </span>
+                    </div>
+
+                    {hasGrades ? (
                         <div
                             style={{
                                 display: "flex",
                                 alignItems: "center",
-                                gap: 18,
-                                height: 56,
-                                paddingLeft: 24,
-                                borderLeft: `2px solid ${P.line}`,
+                                height: 54,
+                                background: p.surfaceLow,
+                                borderRadius: 24,
+                                padding: "0 18px",
+                                gap: 12,
+                                boxSizing: "border-box",
                             }}
                         >
-                            {GRADES.map(([key, letter, color]) => {
-                                const count = user.grades[key] ?? 0;
-                                return (
+                            {gradeEntries.map((g) => (
+                                <div key={g.key} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                                     <div
-                                        key={key}
                                         style={{
                                             display: "flex",
-                                            flexDirection: "column",
                                             alignItems: "center",
-                                            gap: 5,
-                                            minWidth: 32,
+                                            justifyContent: "center",
+                                            height: 24,
+                                            padding: "0 8px",
+                                            borderRadius: 999,
+                                            background: g.color,
                                         }}
                                     >
                                         <span
                                             style={{
-                                                fontSize: 18,
+                                                fontSize: 12,
                                                 fontWeight: 900,
-                                                color,
-                                                fontFamily: FONT,
+                                                color: "#141018",
+                                                fontFamily: MD3_FONT,
                                                 lineHeight: 1,
                                             }}
                                         >
-                                            {letter}
-                                        </span>
-                                        <span
-                                            style={{
-                                                fontSize: 24,
-                                                fontWeight: 800,
-                                                color: count ? P.text : P.dim,
-                                                fontFamily: FONT,
-                                                lineHeight: 1,
-                                            }}
-                                        >
-                                            {group(count)}
+                                            {g.label}
                                         </span>
                                     </div>
-                                );
-                            })}
+                                    <span
+                                        style={{
+                                            fontSize: 16,
+                                            fontWeight: 800,
+                                            color: p.onSurface,
+                                            fontFamily: MD3_FONT,
+                                            lineHeight: 1,
+                                        }}
+                                    >
+                                        {group(g.count)}
+                                    </span>
+                                </div>
+                            ))}
                         </div>
                     ) : null}
                 </div>

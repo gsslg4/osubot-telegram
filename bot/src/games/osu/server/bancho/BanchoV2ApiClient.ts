@@ -747,6 +747,18 @@ export class BanchoV2ApiClient implements IGameApi {
         }));
     }
 
+    async getUserRecentListById(uid: number | string, mode: number = 0, limit: number = 10): Promise<IGameScore[]> {
+        const data = await this.get(`/users/${uid}/scores/recent`, {
+            mode: getRuleset(mode),
+            include_fails: true,
+            limit,
+        });
+        if (!Array.isArray(data)) {
+            throw new Error("Invalid recent scores response from osu! API");
+        }
+        return data.map((score: Score) => new V2Score(score));
+    }
+
     async getUserRecentById(uid: number | string, mode: number, limit: number = 1): Promise<IGameScore> {
         const data = await this.get(`/users/${uid}/scores/recent`, {
             mode: getRuleset(mode),

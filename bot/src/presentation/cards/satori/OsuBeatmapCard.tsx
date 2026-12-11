@@ -1,241 +1,284 @@
-import type { CSSProperties } from "react";
 import { IBeatmapCardModel } from "presentation/cards/satori/IBeatmapCardModel";
+import { IMd3Palette } from "presentation/cards/satori/IMd3Palette";
+import { DEFAULT_MD3_PALETTE, hexWithAlpha } from "presentation/cards/satori/Md3Palette";
+import {
+    BentoTile,
+    MD3_FONT,
+    Md3Pill,
+    WIDE_CHAR_RE,
+    WavyProgressBar,
+} from "presentation/cards/satori/Md3Primitives";
 
 /*
- * Карточка карты для satori → resvg. Холст 1000×420.
- * Используется и для инфо о карте (сетка PP на 95/98/99/100%), и для
- * PP-карточки (один расчёт по запрошенным параметрам).
+ * MD3 Expressive карточка карты / PP-расчёта для satori → resvg. Холст 1000×360.
+ * Вариант A: Hero Map Cover Header + компактные Wavy Difficulty Bars + Segmented PP Grid.
  */
 
-const FONT = "Torus, Mulish, NotoSansSC";
-
 export const BEATMAP_CARD_WIDTH = 1000;
-export const BEATMAP_CARD_HEIGHT = 420;
+export const BEATMAP_CARD_HEIGHT = 360;
 
-const P = {
-    base: "#18121d",
-    text: "#f6f1f8",
-    muted: "#b9adc2",
-    dim: "#7d7286",
-    pink: "#ff66ab",
-    pinkSoft: "#ff9cc8",
-    chip: "rgba(255,255,255,0.10)",
-    line: "rgba(255,255,255,0.14)",
-    panel: "rgba(255,255,255,0.06)",
-    panelBorder: "rgba(255,255,255,0.08)",
-};
+export interface IBeatmapCardProps {
+    model: IBeatmapCardModel;
+    palette?: IMd3Palette;
+}
 
-const FULL: CSSProperties = {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    width: BEATMAP_CARD_WIDTH,
-    height: BEATMAP_CARD_HEIGHT,
-    display: "flex",
-    boxSizing: "border-box",
-};
-
-const WIDE = /[⺀-鿿぀-ヿ가-힯豈-﫿＀-￯]/;
+const BAR_LABELS = new Set(["CS", "AR", "OD", "HP"]);
 
 function titleSize(title: string): number {
     let units = 0;
     for (const ch of title) {
-        units += WIDE.test(ch) ? 1 : 0.58;
+        units += WIDE_CHAR_RE.test(ch) ? 1 : 0.58;
     }
-    return Math.max(26, Math.min(46, Math.floor(880 / Math.max(units, 1))));
+    return Math.max(24, Math.min(38, Math.floor(820 / Math.max(units, 1))));
 }
 
-function Chip({ text, bg = P.chip, color = P.text }: { text: string; bg?: string; color?: string }) {
+function difficultyPercent(label: string, raw: string): number {
+    const num = parseFloat(raw);
+    if (!Number.isFinite(num)) {
+        return 50;
+    }
+    const max = label === "AR" || label === "OD" ? 11 : 10;
+    return Math.max(4, Math.min(100, (num / max) * 100));
+}
+
+export function OsuBeatmapCard({ model, palette }: IBeatmapCardProps) {
+    const p = palette ?? DEFAULT_MD3_PALETTE;
+    const barFacts = model.facts.filter((f) => BAR_LABELS.has(f.label));
+    const pillFacts = model.facts.filter((f) => !BAR_LABELS.has(f.label));
+    const modsText = model.mods.trim();
+    const subtitle = `${model.artist} · [${model.version}] · ${model.mapper}`;
+
     return (
         <div
             style={{
                 display: "flex",
-                alignItems: "center",
-                height: 28,
-                padding: "0 11px",
-                borderRadius: 999,
-                background: bg,
-            }}
-        >
-            <span style={{ fontSize: 15, fontWeight: 800, color, fontFamily: FONT, lineHeight: 1 }}>{text}</span>
-        </div>
-    );
-}
-
-export function OsuBeatmapCard({ model }: { model: IBeatmapCardModel }) {
-    return (
-        <div
-            style={{
-                position: "relative",
-                display: "flex",
+                flexDirection: "column",
                 width: BEATMAP_CARD_WIDTH,
                 height: BEATMAP_CARD_HEIGHT,
+                background: p.surfaceLowest,
+                color: p.onSurface,
+                fontFamily: MD3_FONT,
                 overflow: "hidden",
-                background: P.base,
-                fontFamily: FONT,
+                boxSizing: "border-box",
             }}
         >
-            {model.cover ? (
-                <img
-                    src={model.cover}
-                    width={BEATMAP_CARD_WIDTH}
-                    height={BEATMAP_CARD_HEIGHT}
-                    style={{ ...FULL, objectFit: "cover" }}
-                />
-            ) : (
-                <div
-                    style={{
-                        ...FULL,
-                        backgroundImage: "linear-gradient(135deg, #2c1834 0%, #1a1420 55%, #121a24 100%)",
-                    }}
-                />
-            )}
-
+            {/* Hero Map Cover Header */}
             <div
                 style={{
-                    ...FULL,
-                    backgroundImage:
-                        "linear-gradient(90deg, rgba(24,18,29,0.96) 0%, rgba(24,18,29,0.90) 50%, rgba(24,18,29,0.82) 100%)",
+                    position: "relative",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "flex-end",
+                    width: BEATMAP_CARD_WIDTH,
+                    height: 152,
+                    padding: "16px 28px 14px",
+                    boxSizing: "border-box",
+                    overflow: "hidden",
+                    background: `linear-gradient(135deg, ${p.primaryContainer} 0%, ${p.surfaceHigh} 55%, ${p.surfaceLowest} 100%)`,
                 }}
-            />
-            <div
-                style={{ ...FULL, backgroundImage: "linear-gradient(0deg, rgba(24,18,29,1) 8%, rgba(24,18,29,0) 60%)" }}
-            />
-            <div
-                style={{
-                    ...FULL,
-                    height: 4,
-                    backgroundImage: "linear-gradient(90deg, #ff66ab 0%, #ff66ab 35%, rgba(255,102,171,0) 100%)",
-                }}
-            />
-
-            <div style={{ ...FULL, flexDirection: "column", padding: "28px 36px 26px" }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    <div style={{ display: "flex", overflow: "hidden", minWidth: 0 }}>
-                        <span
-                            style={{
-                                fontSize: titleSize(model.title),
-                                fontWeight: 800,
-                                color: P.text,
-                                fontFamily: FONT,
-                                lineHeight: 1.1,
-                                letterSpacing: -0.5,
-                                whiteSpace: "nowrap",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                            }}
-                        >
-                            {model.title}
-                        </span>
-                    </div>
-                    <div style={{ display: "flex" }}>
-                        <span
-                            style={{
-                                fontSize: 19,
-                                fontWeight: 700,
-                                color: P.muted,
-                                fontFamily: FONT,
-                                lineHeight: 1.2,
-                                whiteSpace: "nowrap",
-                            }}
-                        >
-                            {`${model.artist} · ${model.mapper}`}
-                        </span>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <Chip text={model.version} bg="rgba(139,92,246,0.22)" color="#d6c4ff" />
-                        <Chip text={model.status} />
-                        {model.mods ? <Chip text={model.mods} bg="rgba(255,102,171,0.20)" color={P.pinkSoft} /> : null}
-                    </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: 30, flex: 1 }}>
-                    {model.pp.map((entry, index) => (
-                        <div key={entry.label} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                            <div style={{ display: "flex" }}>
-                                <span
-                                    style={{
-                                        fontSize: 16,
-                                        fontWeight: 700,
-                                        color: P.muted,
-                                        fontFamily: FONT,
-                                        lineHeight: 1.2,
-                                    }}
-                                >
-                                    {entry.label}
-                                </span>
-                            </div>
-                            <div style={{ display: "flex", alignItems: "flex-end" }}>
-                                <span
-                                    style={{
-                                        fontSize: model.pp.length > 1 ? 46 : 76,
-                                        fontWeight: 900,
-                                        color: index === model.pp.length - 1 ? P.pink : P.pinkSoft,
-                                        fontFamily: FONT,
-                                        lineHeight: 0.95,
-                                        letterSpacing: -1.5,
-                                    }}
-                                >
-                                    {entry.value}
-                                </span>
-                                <span
-                                    style={{
-                                        fontSize: model.pp.length > 1 ? 20 : 30,
-                                        fontWeight: 800,
-                                        color: P.pinkSoft,
-                                        fontFamily: FONT,
-                                        lineHeight: 1,
-                                        marginLeft: 5,
-                                        marginBottom: 2,
-                                    }}
-                                >
-                                    pp
-                                </span>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-
-                {model.note ? (
-                    <div style={{ display: "flex", marginBottom: 12 }}>
-                        <span style={{ fontSize: 16, fontWeight: 700, color: P.dim, fontFamily: FONT, lineHeight: 1 }}>
-                            {model.note}
-                        </span>
-                    </div>
+            >
+                {model.cover ? (
+                    <img
+                        src={model.cover}
+                        width={BEATMAP_CARD_WIDTH}
+                        height={152}
+                        style={{
+                            position: "absolute",
+                            left: 0,
+                            top: 0,
+                            width: BEATMAP_CARD_WIDTH,
+                            height: 152,
+                            objectFit: "cover",
+                        }}
+                    />
                 ) : null}
 
                 <div
                     style={{
+                        position: "absolute",
+                        left: 0,
+                        top: 0,
+                        width: BEATMAP_CARD_WIDTH,
+                        height: 152,
                         display: "flex",
-                        alignItems: "center",
-                        gap: 12,
-                        height: 62,
-                        padding: "0 24px",
-                        borderRadius: 18,
-                        background: P.panel,
-                        border: `1px solid ${P.panelBorder}`,
+                        background: `linear-gradient(180deg, ${p.scrimTop} 0%, ${p.scrimMid} 56%, ${p.scrimBottom} 100%)`,
                     }}
-                >
-                    {model.facts.map((fact) => (
-                        <div key={fact.label} style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                            <span
-                                style={{ fontSize: 15, fontWeight: 700, color: P.dim, fontFamily: FONT, lineHeight: 1 }}
-                            >
-                                {fact.label}
-                            </span>
-                            <span
+                />
+
+                <div style={{ position: "relative", display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+                        <span
+                            style={{
+                                fontSize: titleSize(model.title),
+                                fontWeight: 900,
+                                color: "#ffffff",
+                                fontFamily: MD3_FONT,
+                                lineHeight: 1.06,
+                                letterSpacing: -0.6,
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                textShadow: "0 2px 12px rgba(0, 0, 0, 0.65)",
+                            }}
+                        >
+                            {model.title}
+                        </span>
+                        {modsText ? (
+                            <Md3Pill
+                                text={modsText.startsWith("+") ? modsText : `+${modsText}`}
+                                bg={p.primaryContainer}
+                                color={p.onPrimaryContainer}
+                                height={32}
+                                fontSize={15}
+                            />
+                        ) : null}
+                    </div>
+
+                    <span
+                        style={{
+                            fontSize: 17,
+                            fontWeight: 700,
+                            color: hexWithAlpha(p.onSurface, 0.88),
+                            fontFamily: MD3_FONT,
+                            lineHeight: 1.1,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                        }}
+                    >
+                        {subtitle}
+                    </span>
+
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+                        {pillFacts.map((fact, idx) => (
+                            <Md3Pill
+                                key={fact.label}
+                                text={`${fact.label} ${fact.value}`}
+                                bg={idx === 0 ? p.tertiaryContainer : hexWithAlpha(p.surfaceLowest, 0.78)}
+                                color={idx === 0 ? p.onTertiaryContainer : p.onSurface}
+                                border={idx === 0 ? undefined : p.outlineVariant}
+                                height={26}
+                                fontSize={14}
+                            />
+                        ))}
+                        {model.status ? (
+                            <Md3Pill
+                                text={model.status}
+                                bg={p.secondaryContainer}
+                                color={p.onSecondaryContainer}
+                                height={26}
+                                fontSize={14}
+                            />
+                        ) : null}
+                        {model.note ? (
+                            <Md3Pill
+                                text={model.note}
+                                bg={p.surfaceHigh}
+                                color={p.onSurface}
+                                height={26}
+                                fontSize={14}
+                            />
+                        ) : null}
+                    </div>
+                </div>
+            </div>
+
+            {/* Compact Tonal Body */}
+            <div
+                style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    flex: 1,
+                    padding: "4px 28px 20px",
+                    gap: 12,
+                    boxSizing: "border-box",
+                }}
+            >
+                {/* Wavy Difficulty Bars */}
+                {barFacts.length > 0 ? (
+                    <div style={{ display: "flex", gap: 10, height: 74, width: "100%" }}>
+                        {barFacts.map((fact, idx) => (
+                            <div
+                                key={fact.label}
                                 style={{
-                                    fontSize: 19,
-                                    fontWeight: 800,
-                                    color: P.text,
-                                    fontFamily: FONT,
-                                    lineHeight: 1,
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    justifyContent: "center",
+                                    flex: 1,
+                                    flexBasis: 0,
+                                    background: p.surfaceLow,
+                                    borderRadius: 20,
+                                    padding: "10px 16px",
+                                    gap: 8,
+                                    boxSizing: "border-box",
                                 }}
                             >
-                                {fact.value}
-                            </span>
-                        </div>
-                    ))}
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                                    <span
+                                        style={{
+                                            fontSize: 13,
+                                            fontWeight: 800,
+                                            color: p.onSurfaceVariant,
+                                            fontFamily: MD3_FONT,
+                                            letterSpacing: 0.8,
+                                        }}
+                                    >
+                                        {fact.label}
+                                    </span>
+                                    <span
+                                        style={{
+                                            fontSize: 21,
+                                            fontWeight: 900,
+                                            color: p.onSurface,
+                                            fontFamily: MD3_FONT,
+                                            lineHeight: 1,
+                                        }}
+                                    >
+                                        {fact.value}
+                                    </span>
+                                </div>
+                                <WavyProgressBar
+                                    progress={difficultyPercent(fact.label, fact.value)}
+                                    width={194}
+                                    height={14}
+                                    activeColor={idx % 2 === 0 ? p.primary : p.tertiary}
+                                    trackColor={p.surfaceHighest}
+                                    strokeWidth={4}
+                                    wavelength={20}
+                                    amplitude={3.8}
+                                />
+                            </div>
+                        ))}
+                    </div>
+                ) : null}
+
+                {/* Segmented PP Grid */}
+                <div style={{ display: "flex", gap: 6, height: 98, width: "100%" }}>
+                    {model.pp.map((entry, idx) => {
+                        const isOnly = model.pp.length === 1;
+                        const isLast = idx === model.pp.length - 1;
+                        const position = isOnly
+                            ? "single"
+                            : idx === 0
+                              ? "first"
+                              : isLast
+                                ? "last"
+                                : "middle";
+
+                        return (
+                            <BentoTile
+                                key={entry.label}
+                                position={position}
+                                align="center"
+                                label={entry.label}
+                                value={`${entry.value} pp`}
+                                bg={isLast ? p.primaryContainer : p.surfaceContainer}
+                                labelColor={isLast ? hexWithAlpha(p.onPrimaryContainer, 0.84) : p.onSurfaceVariant}
+                                valueColor={isLast ? p.onPrimaryContainer : p.onSurface}
+                                valueSize={isOnly ? 44 : 32}
+                            />
+                        );
+                    })}
                 </div>
             </div>
         </div>

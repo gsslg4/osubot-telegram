@@ -71,15 +71,37 @@ export class MorasoomaApiClient extends BanchoV2ApiClient {
         }
 
         try {
-            const { data } = await axios.default.post(
+            const response = await axios.default.post(
                 `${this.websiteUrl}/web-auth/login`,
                 { username: this.username, password: this.password },
-                { timeout: 15000, headers: { Accept: "application/json" } }
+                {
+                    timeout: 15000,
+                    headers: {
+                        Accept: "application/json",
+                        Origin: this.websiteUrl,
+                        Referer: `${this.websiteUrl}/`,
+                    },
+                }
             );
-            if (typeof data?.access_token !== "string" || !data.access_token) {
+            const bodyToken =
+                typeof response.data?.access_token === "string" && response.data.access_token
+                    ? response.data.access_token
+                    : undefined;
+            const rawCookies = response.headers["set-cookie"];
+            const cookieList = Array.isArray(rawCookies) ? rawCookies : rawCookies ? [rawCookies] : [];
+            let cookieToken: string | undefined;
+            for (const entry of cookieList) {
+                const match = /^access_token=([^;]+)/.exec(entry.trim());
+                if (match?.[1]) {
+                    cookieToken = decodeURIComponent(match[1]);
+                    break;
+                }
+            }
+            const accessToken = bodyToken ?? cookieToken;
+            if (!accessToken) {
                 throw new Error("sign-in response does not contain an access token");
             }
-            this.token = data.access_token;
+            this.token = accessToken;
             this.anonymous = false;
             this.logged = 1;
             global.logger.info(`Signed in to Morasooma as ${this.username}`);

@@ -120,11 +120,15 @@ export class TelegramMessageContext extends BaseMessageContext {
 
     async send(text: string, options?: ISendOptions, replyTo?: number): Promise<unknown> {
         const keyboard = await this.createKeyboard(options?.keyboard);
+        const msg = this.tgCtx.message ?? this.tgCtx.callbackQuery?.message;
+        const threadId = msg && "is_topic_message" in msg && msg.is_topic_message ? msg.message_thread_id : undefined;
+        const replyParams = replyTo !== undefined ? { message_id: replyTo } : undefined;
         if (options?.photo) {
             const photo = Buffer.isBuffer(options.photo) ? new InputFile(options.photo) : options.photo;
             return await this.tgCtx.replyWithPhoto(photo, {
                 caption: text,
-                reply_parameters: { message_id: replyTo },
+                message_thread_id: threadId,
+                reply_parameters: replyParams,
                 reply_markup: keyboard,
             });
         }
@@ -135,13 +139,15 @@ export class TelegramMessageContext extends BaseMessageContext {
                 duration: options.video.duration,
                 supports_streaming: true,
                 caption: text,
-                reply_parameters: { message_id: replyTo },
+                message_thread_id: threadId,
+                reply_parameters: replyParams,
                 reply_markup: keyboard,
             });
         }
         return await this.tgCtx.reply(text, {
             link_preview_options: { is_disabled: options?.dont_parse_links !== false },
-            reply_parameters: { message_id: replyTo },
+            message_thread_id: threadId,
+            reply_parameters: replyParams,
             reply_markup: keyboard,
         });
     }
@@ -339,6 +345,9 @@ export class TelegramMessageContext extends BaseMessageContext {
                 async (row) =>
                     await Promise.all(
                         row.map(async (button) => {
+                            if (button.url) {
+                                return InlineKeyboard.url(button.text, button.url);
+                            }
                             const payload = await this.prepareButtonPayload(button.command);
                             validateCallbackData(payload);
                             return InlineKeyboard.text(button.text, payload);
