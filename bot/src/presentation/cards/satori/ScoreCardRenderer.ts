@@ -13,7 +13,7 @@ import { BanchoPerformanceCalculator } from "games/osu/performance/bancho/Bancho
 import { resolveScorePp, shouldDisplayPpEstimate } from "games/osu/performance/PPDisplay";
 import { Util } from "shared/Util";
 
-const COVER_WIDTH = SCORE_CARD_WIDTH * 2;
+const COVER_WIDTH = SCORE_CARD_WIDTH;
 
 interface IBeatmapNumbers {
     stars?: number;

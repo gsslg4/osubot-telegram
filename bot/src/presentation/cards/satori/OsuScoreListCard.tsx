@@ -355,7 +355,6 @@ export function OsuScoreListCard({ model, height, palette }: IScoreListCardProps
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
-                        textShadow: "0 2px 10px rgba(0, 0, 0, 0.55)",
                     }}
                 >
                     {model.header}

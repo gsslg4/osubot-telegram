@@ -9,23 +9,50 @@ import { extractSeedFromImage } from "presentation/cards/satori/Md3Palette";
 
 const IMAGE_TIMEOUT_MS = 4000;
 const RENDER_SCALE = 2;
+const IMAGE_CACHE_TTL_MS = 15 * 60 * 1000;
+const IMAGE_CACHE_LIMIT = 150;
+const CJK_RE = /[⺀-鿿぀-ヿ가-힯豈-﫿＀-￯]/;
 
-const FONT_SPECS: Array<{ name: string; file: string; weights: readonly number[] }> = [
+const BASE_FONT_SPECS: Array<{ name: string; file: string; weights: readonly number[] }> = [
     { name: "Nunito", file: "Nunito-Medium.ttf", weights: [400, 500] },
     { name: "Nunito", file: "Nunito-Bold.ttf", weights: [700] },
     { name: "Nunito", file: "Nunito-ExtraBold.ttf", weights: [800] },
     { name: "Nunito", file: "Nunito-Black.ttf", weights: [900] },
-    { name: "NotoSansSC", file: "NotoSansSC-Regular.ttf", weights: [400, 700, 800, 900] },
 ];
 
 type SatoriFont = Parameters<typeof satori>[1]["fonts"][number];
 
-/** Общая обвязка карточек на satori: шрифты, картинки и растеризация. */
+interface CachedImage {
+    value: { dataUri: string; seed?: number };
+    expiresAt: number;
+}
+
+function elementContainsCjk(node: unknown): boolean {
+    if (typeof node === "string") {
+        return CJK_RE.test(node);
+    }
+    if (Array.isArray(node)) {
+        return node.some(elementContainsCjk);
+    }
+    if (node && typeof node === "object" && "props" in node) {
+        const props = (node as { props?: { children?: unknown } }).props;
+        if (props?.children !== undefined) {
+            return elementContainsCjk(props.children);
+        }
+    }
+    return false;
+}
+
+/** Общая обвязка карточек на satori: шрифты, кэш картинок и растеризация. */
 export class SatoriCardContext {
-    private fonts?: SatoriFont[];
+    private baseFonts?: SatoriFont[];
+    private cjkFont?: SatoriFont;
+    private readonly imageCache = new Map<string, CachedImage>();
 
     async toPng(element: React.ReactElement, width: number, height: number): Promise<Buffer> {
-        const svg = await satori(element, { width, height, fonts: await this.loadFonts() });
+        const needsCjk = elementContainsCjk(element);
+        const fonts = await this.loadFonts(needsCjk);
+        const svg = await satori(element, { width, height, fonts });
         return Buffer.from(new Resvg(svg, { fitTo: { mode: "width", value: width * RENDER_SCALE } }).render().asPng());
     }
 
@@ -42,6 +69,15 @@ export class SatoriCardContext {
         if (!url) {
             return undefined;
         }
+        const cacheKey = `${url}|${width}|${withSeed ? 1 : 0}`;
+        const cached = this.imageCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            return cached.value;
+        }
+        if (cached) {
+            this.imageCache.delete(cacheKey);
+        }
+
         try {
             const image = await Promise.race([
                 downloadRemoteImage(url),
@@ -52,44 +88,77 @@ export class SatoriCardContext {
             if (!image?.length) {
                 return undefined;
             }
-            const [png, seed] = await Promise.all([
-                sharp(image).resize({ width, withoutEnlargement: true }).png({ compressionLevel: 6 }).toBuffer(),
+            const [encoded, seed] = await Promise.all([
+                sharp(image)
+                    .resize({ width, withoutEnlargement: true })
+                    .jpeg({ quality: 84, mozjpeg: false })
+                    .toBuffer(),
                 withSeed ? extractSeedFromImage(image) : Promise.resolve(undefined),
             ]);
-            return {
-                dataUri: `data:image/png;base64,${png.toString("base64")}`,
+            const value = {
+                dataUri: `data:image/jpeg;base64,${encoded.toString("base64")}`,
                 seed,
             };
+            this.rememberImage(cacheKey, value);
+            return value;
         } catch (error) {
             global.logger.warn(`Failed to prepare a card image from ${url}`, error);
             return undefined;
         }
     }
 
-    private async loadFonts(): Promise<SatoriFont[]> {
-        if (this.fonts) {
-            return this.fonts;
+    private rememberImage(key: string, value: { dataUri: string; seed?: number }): void {
+        const now = Date.now();
+        if (this.imageCache.size >= IMAGE_CACHE_LIMIT) {
+            for (const [k, entry] of this.imageCache) {
+                if (entry.expiresAt <= now) {
+                    this.imageCache.delete(k);
+                }
+            }
+            if (this.imageCache.size >= IMAGE_CACHE_LIMIT) {
+                const oldest = this.imageCache.keys().next().value;
+                if (oldest !== undefined) {
+                    this.imageCache.delete(oldest);
+                }
+            }
+        }
+        this.imageCache.set(key, { value, expiresAt: now + IMAGE_CACHE_TTL_MS });
+    }
+
+    private async loadFonts(includeCjk: boolean): Promise<SatoriFont[]> {
+        if (!this.baseFonts) {
+            const loaded: SatoriFont[] = [];
+            for (const spec of BASE_FONT_SPECS) {
+                let data: Buffer;
+                try {
+                    data = await fs.readFile(path.join(runtimePaths.assets, spec.file));
+                } catch (error) {
+                    global.logger.error(`Card font '${spec.file}' is missing`, error);
+                    continue;
+                }
+                for (const weight of spec.weights) {
+                    loaded.push({ name: spec.name, data, weight, style: "normal" } as SatoriFont);
+                }
+            }
+            if (loaded.length === 0) {
+                throw new Error("No fonts available for satori cards");
+            }
+            this.baseFonts = loaded;
         }
 
-        const loaded: SatoriFont[] = [];
-        for (const spec of FONT_SPECS) {
-            let data: Buffer;
+        if (!includeCjk) {
+            return this.baseFonts;
+        }
+
+        if (!this.cjkFont) {
             try {
-                data = await fs.readFile(path.join(runtimePaths.assets, spec.file));
+                const data = await fs.readFile(path.join(runtimePaths.assets, "NotoSansSC-Regular.ttf"));
+                this.cjkFont = { name: "NotoSansSC", data, weight: 400, style: "normal" } as SatoriFont;
             } catch (error) {
-                global.logger.error(`Card font '${spec.file}' is missing`, error);
-                continue;
-            }
-            for (const weight of spec.weights) {
-                loaded.push({ name: spec.name, data, weight, style: "normal" } as SatoriFont);
+                global.logger.error("Card font 'NotoSansSC-Regular.ttf' is missing", error);
             }
         }
 
-        if (loaded.length === 0) {
-            throw new Error("No fonts available for satori cards");
-        }
-
-        this.fonts = loaded;
-        return loaded;
+        return this.cjkFont ? [...this.baseFonts, this.cjkFont] : this.baseFonts;
     }
 }
