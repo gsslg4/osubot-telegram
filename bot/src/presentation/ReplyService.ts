@@ -66,10 +66,10 @@ export class ReplyService {
         };
     }
 
-    async userData(l: ILocalizer, ctx: IMessageContext, user: IGameUser, serverBase: string) {
+    async userData(l: ILocalizer, ctx: IMessageContext, user: IGameUser, serverBase: string, serverName: string) {
         let templateAddition = "";
         if (await ctx.preferCardsOutput()) {
-            const card = await this.cards.generateUserCard(user, l);
+            const card = await this.cards.generateUserCard(user, l, serverName);
             if (card) {
                 return {
                     text: `${serverBase}/u/${user.id}`,
@@ -87,6 +87,31 @@ export class ReplyService {
         };
     }
 
+    /**
+     * Renders a profile card for inline results, where there is no chat context
+     * to carry an output preference — the card is the whole point of the result.
+     */
+    async inlineUserCard(l: ILocalizer, user: IGameUser, serverName: string): Promise<MediaFile | undefined> {
+        return await this.cards.generateUserCard(user, l, serverName);
+    }
+
+    async inlineScoreCard(l: ILocalizer, score: IGameScore, beatmap: IBeatmap): Promise<MediaFile | undefined> {
+        return await this.cards.generateScoreCard(score, beatmap, l);
+    }
+
+    async inlineTopScoresCard(
+        l: ILocalizer,
+        user: IGameUser,
+        scores: IGameScore[],
+        maps: IBeatmap[]
+    ): Promise<MediaFile | undefined> {
+        return await this.cards.generateTopScoresCard(scores, maps, user, l, 1);
+    }
+
+    userText(l: ILocalizer, user: IGameUser, serverBase: string): string {
+        return this.templates.User(l, user, serverBase);
+    }
+
     async topScores(
         l: ILocalizer,
         ctx: IMessageContext,
@@ -98,7 +123,7 @@ export class ReplyService {
     ) {
         let templateAddition = "";
         if (await ctx.preferCardsOutput()) {
-            const card = await this.cards.generateTopScoresCard(scores, maps, user, l);
+            const card = await this.cards.generateTopScoresCard(scores, maps, user, l, startNum);
             if (card) {
                 return {
                     text: "",

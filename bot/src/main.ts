@@ -19,6 +19,11 @@ dotenv.config();
 const runtimeConfig: IRuntimeConfig = {
     banchoAppId: Number(process.env.OSU_V2_APP_ID),
     banchoClientSecret: process.env.OSU_V2_CLIENT_SECRET,
+    morasoomaApiBase: process.env.MORA_API_BASE,
+    morasoomaAppId: process.env.MORA_CLIENT_ID ? Number(process.env.MORA_CLIENT_ID) : undefined,
+    morasoomaClientSecret: process.env.MORA_CLIENT_SECRET,
+    morasoomaUsername: process.env.MORA_USERNAME,
+    morasoomaPassword: process.env.MORA_PASSWORD,
 };
 
 declare global {
@@ -109,6 +114,7 @@ async function main(): Promise<void> {
     const storage = new PlatformStorage(PostgresStorage.fromEnvironmentForPlatforms(bots.map((bot) => bot.platform)));
     runtime = ApplicationRuntime.create(runtimeConfig, storage, bots);
     await runtime.initialize();
+    httpServer.registerInlineCards(runtime.inlineCards);
     httpServer.start();
     const started: IPlatformAdapter[] = [];
     try {

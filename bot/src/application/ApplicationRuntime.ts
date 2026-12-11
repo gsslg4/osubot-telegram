@@ -1,6 +1,7 @@
 import { IMessageContext } from "core/IMessageContext";
 import { GameApiRegistry } from "games/GameApiRegistry";
 import { BanchoV2ApiClient } from "games/osu/server/bancho/BanchoV2ApiClient";
+import { MorasoomaApiClient } from "games/osu/server/g0v0/MorasoomaApiClient";
 import { OsuBeatmapProvider } from "games/osu/beatmaps/OsuBeatmapProvider";
 import { IBotRuntime } from "core/IBotRuntime";
 import { PendingCallback } from "core/PendingCallback";
@@ -18,6 +19,7 @@ import { Bancho } from "commands/modules/bancho/Bancho";
 import { BeatLeader } from "commands/modules/beatleader/BeatLeader";
 import { Gatari } from "commands/modules/gatari/Gatari";
 import { Main } from "commands/modules/main/Main";
+import { Morasooma } from "commands/modules/morasooma/Morasooma";
 import { Module } from "commands/Module";
 import { Ripple } from "commands/modules/ripple/Ripple";
 import { RippleRelax } from "commands/modules/ripple-relax/RippleRelax";
@@ -42,9 +44,23 @@ import { IRuntimeConfig } from "application/IRuntimeConfig";
 import { IRuntimeDependencies } from "application/IRuntimeDependencies";
 import { IRuntimePlatformServices } from "application/IRuntimePlatformServices";
 import { ModuleBuilderFunc } from "application/ModuleBuilderFunc";
+import { IInlineUserResult } from "application/IInlineUserResult";
+import { InlineCardStore } from "application/InlineCardStore";
+import { ServerModule } from "commands/ServerModule";
+import { IGameUser } from "games/users/IGameUser";
+import { ILocalizer } from "localization/ILocalizer";
+import { MediaFile } from "core/MediaFile";
+import { UserNotFoundError } from "core/errors/UserNotFoundError";
+
+// Below this length an unprefixed query would fan out to every server on each
+// keystroke, so short ones wait until the player name is worth looking up.
+const INLINE_MIN_FANOUT_LENGTH = 3;
+const INLINE_RESULT_CACHE_MS = 30_000;
+const INLINE_RESULT_CACHE_LIMIT = 200;
 
 const DEFAULT_MODULE_BUILDERS: ModuleBuilderFunc[] = [
     (runtime) => new Bancho(runtime),
+    (runtime) => new Morasooma(runtime),
     (runtime) => new Gatari(runtime),
     (runtime) => new Ripple(runtime),
     (runtime) => new RippleRelax(runtime),
@@ -70,6 +86,8 @@ export class ApplicationRuntime implements IBotRuntime {
     readonly replies: ReplyService;
     readonly version: string;
     readonly modules: Module[] = [];
+    readonly inlineCards = new InlineCardStore();
+    private readonly inlineResults = new Map<string, { results: IInlineUserResult[]; expiresAt: number }>();
     readonly platformBotLinks: IPlatformBotLink[] = [];
     startTime = 0;
 
@@ -80,6 +98,9 @@ export class ApplicationRuntime implements IBotRuntime {
         user: "s u",
         recent: "s r",
         top_scores: "s t",
+        muser: "m u",
+        mrecent: "m r",
+        mtop: "m t",
         chat_leaderboard: "s chat -std",
         chat_leaderboard_mania: "s chat -mania",
         chat_leaderboard_taiko: "s chat -taiko",
@@ -173,12 +194,19 @@ export class ApplicationRuntime implements IBotRuntime {
             getPhotoDoc: (url) => currentMediaProvider().getPhotoDoc(url),
         };
         const banchoApi = new BanchoV2ApiClient(config.banchoAppId, config.banchoClientSecret);
+        const morasoomaApi = new MorasoomaApiClient(
+            config.morasoomaApiBase,
+            config.morasoomaAppId,
+            config.morasoomaClientSecret,
+            config.morasoomaUsername,
+            config.morasoomaPassword
+        );
         const osuBeatmapProvider = new OsuBeatmapProvider(banchoApi, storage.beatmaps);
         const cards = new OkiCardsGenerator();
 
         return new ApplicationRuntime({
             storage,
-            api: new GameApiRegistry(banchoApi),
+            api: new GameApiRegistry(banchoApi, morasoomaApi),
             osuBeatmapProvider,
             templates: LegacyTextTemplates,
             chatBeatmaps: new ChatBeatmapCache(),
@@ -199,6 +227,12 @@ export class ApplicationRuntime implements IBotRuntime {
         await this.storage.initialize();
         await this.ignored.init();
         await this.api.bancho.login();
+        try {
+            await this.api.morasooma.login();
+        } catch (error) {
+            // Morasooma is a private server; a failed login must not keep the bot down.
+            global.logger.error("Failed to authenticate against the Morasooma API", error);
+        }
         await this.performanceClient?.health();
         this.modules.push(...this.moduleBuilders.map((builder) => builder(this)));
     }
@@ -226,6 +260,7 @@ export class ApplicationRuntime implements IBotRuntime {
         }
         this.stopped = true;
         this.stopStatsLogger();
+        this.inlineCards.stop();
         this.performanceClient?.close();
         await this.storage.close();
     }
@@ -301,9 +336,13 @@ export class ApplicationRuntime implements IBotRuntime {
         }
     }
 
-    getRateLimitKey(ctx: IMessageContext): string {
+    isCommandContext(ctx: IMessageContext): boolean {
         const hasPendingCallback = this.pendingCallbacks.has(this.createCallbackTicket(ctx));
-        const isCommand = hasPendingCallback || this.modules.some((module) => !!module.checkContext(ctx));
+        return hasPendingCallback || this.modules.some((module) => !!module.checkContext(ctx));
+    }
+
+    getRateLimitKey(ctx: IMessageContext): string {
+        const isCommand = this.isCommandContext(ctx);
         const ticket = isCommand ? "command" : `${Date.now()}:${Math.random()}:${this.totalMessages}`;
         return `${ctx.platform}:${ctx.externalSenderId}:${ticket}`;
     }
@@ -358,6 +397,216 @@ export class ApplicationRuntime implements IBotRuntime {
 
     async sendMessage(recipientId: ExternalId, text: string): Promise<void> {
         await this.sendPlatformMessage(recipientId, text);
+    }
+
+    /**
+     * Resolves an inline query such as "m innerbloom" into a ready profile card.
+     * An unrecognised first word is treated as part of the nickname, and an
+     * empty query falls back to the sender's linked account on that server.
+     */
+    async buildInlineUserCards(
+        platform: Platform,
+        externalUserId: ExternalId,
+        l: ILocalizer,
+        query: string
+    ): Promise<IInlineUserResult[]> {
+        const trimmed = query.trim();
+        const cacheKey = `${platform}:${externalUserId}:${trimmed.toLowerCase()}`;
+        const cached = this.inlineResults.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            return cached.results;
+        }
+
+        const results = await this.runWithPlatform(platform, () =>
+            this.resolveInlineUserCards(externalUserId, l, trimmed)
+        );
+        this.rememberInlineResults(cacheKey, results);
+        return results;
+    }
+
+    private async resolveInlineUserCards(
+        externalUserId: ExternalId,
+        l: ILocalizer,
+        query: string
+    ): Promise<IInlineUserResult[]> {
+        const words = query.split(/\s+/).filter(Boolean);
+        const servers = this.modules.filter((module): module is ServerModule => module instanceof ServerModule);
+        if (servers.length === 0) {
+            throw new Error("No server modules are registered");
+        }
+
+        // Optional action keyword: "r" / "recent" / "rs" or "t" / "top"
+        let action: "profile" | "recent" | "top" = "profile";
+        const firstWord = words[0]?.toLowerCase();
+        if (firstWord && ["r", "rs", "recent", "к"].includes(firstWord)) {
+            action = "recent";
+            words.shift();
+        } else if (firstWord && ["t", "top", "е"].includes(firstWord)) {
+            action = "top";
+            words.shift();
+        }
+
+        // An explicit prefix pins the lookup to one server; otherwise every
+        // server is asked and whoever answers shows up in the result list.
+        const requested = words.length > 0 && servers.find((module) => module.prefix.includes(words[0].toLowerCase()));
+        if (requested) {
+            words.shift();
+        }
+        const targets = requested ? [requested] : servers;
+        const nickname = words.join(" ");
+        if (!requested && nickname.length > 0 && nickname.length < INLINE_MIN_FANOUT_LENGTH) {
+            return [];
+        }
+
+        const identity = nickname ? undefined : await this.storage.identities.resolveUser(externalUserId);
+        const settled = await Promise.all(
+            targets.map((server) => this.resolveInlineServerEntry(server, l, action, nickname, identity?.userId))
+        );
+        const found = settled.filter((entry): entry is IInlineUserResult => !!entry);
+        if (found.length === 0) {
+            throw new UserNotFoundError();
+        }
+        return found;
+    }
+
+    private async resolveInlineServerEntry(
+        server: ServerModule,
+        l: ILocalizer,
+        action: "profile" | "recent" | "top",
+        nickname: string,
+        userId?: number
+    ): Promise<IInlineUserResult | undefined> {
+        try {
+            let mode = 0;
+            let user: IGameUser;
+            if (nickname) {
+                if (!server.api.getUser) {
+                    return undefined;
+                }
+                user = await server.api.getUser(nickname, mode);
+            } else {
+                const link = userId === undefined ? null : await server.db.getUser(userId);
+                if (!link) {
+                    return undefined;
+                }
+                mode = link.mode ?? 0;
+                user = await server.api.getUserById(link.game_id, mode);
+            }
+
+            const prefix = server.prefix[0];
+            const profileUrl = `${server.link}/u/${user.id}`;
+
+            if (action === "recent") {
+                if (!server.api.getUserRecentById) {
+                    return undefined;
+                }
+                const recent = await server.api.getUserRecentById(user.id, mode, 1);
+                let map = recent.beatmap;
+                if (!map) {
+                    map = await server.beatmapProvider.getBeatmapById(recent.beatmapId, recent.mode);
+                    await map.applyMods(recent.mods);
+                }
+                let card: MediaFile;
+                try {
+                    card = await this.replies.inlineScoreCard(l, recent, map);
+                } catch (error) {
+                    global.logger.error(`Failed to render an inline recent card for ${server.name}`, error);
+                }
+                const beatmapUrl = map.url ?? `${server.link}/b/${map.id}`;
+                const modsStr = recent.mods?.toString() ? ` +${recent.mods.toString()}` : "";
+                return {
+                    serverName: server.name,
+                    nickname: user.nickname,
+                    title: `${user.nickname} · ${map.title} [${map.version}]`,
+                    description: `${server.name} · ${(recent.accuracy() * 100).toFixed(2)}%${modsStr} · ${recent.rank}`,
+                    text: `${user.nickname} (${server.name}) — ${map.artist} - ${map.title} [${map.version}]${modsStr}
+${beatmapUrl}`,
+                    card,
+                    urlButton: { text: l.tr("score-beatmap-link"), url: beatmapUrl },
+                    switchButtons: [
+                        { text: "Профиль", query: `${prefix} ${user.nickname}` },
+                        { text: "Топ", query: `t ${prefix} ${user.nickname}` },
+                    ],
+                };
+            }
+
+            if (action === "top") {
+                if (!server.api.getUserTopById) {
+                    return undefined;
+                }
+                const scores = await server.api.getUserTopById(user.id, mode, 5);
+                if (!scores.length) {
+                    return undefined;
+                }
+                const maps = await Promise.all(
+                    scores.map(async (score) => {
+                        if (score.beatmap) {
+                            return score.beatmap;
+                        }
+                        const bm = await server.beatmapProvider.getBeatmapById(score.beatmapId, score.mode);
+                        await bm.applyMods(score.mods);
+                        return bm;
+                    })
+                );
+                let card: MediaFile;
+                try {
+                    card = await this.replies.inlineTopScoresCard(l, user, scores, maps);
+                } catch (error) {
+                    global.logger.error(`Failed to render an inline top card for ${server.name}`, error);
+                }
+                return {
+                    serverName: server.name,
+                    nickname: user.nickname,
+                    title: `Top 5 · ${user.nickname} — ${server.name}`,
+                    description: `${Math.round(user.pp).toLocaleString()}pp · #${user.rank.total?.toLocaleString() ?? "—"}`,
+                    text: `${user.nickname} (${server.name}) — Top 5
+${profileUrl}`,
+                    card,
+                    urlButton: { text: server.name, url: profileUrl },
+                    switchButtons: [
+                        { text: "Профиль", query: `${prefix} ${user.nickname}` },
+                        { text: "Недавний", query: `r ${prefix} ${user.nickname}` },
+                    ],
+                };
+            }
+
+            let card: MediaFile;
+            try {
+                card = await this.replies.inlineUserCard(l, user, server.name);
+            } catch (error) {
+                global.logger.error(`Failed to render an inline profile card for ${server.name}`, error);
+            }
+
+            return {
+                serverName: server.name,
+                nickname: user.nickname,
+                description: `${Math.round(user.pp).toLocaleString()}pp · #${user.rank.total?.toLocaleString() ?? "—"} · ${user.accuracy.toFixed(2)}%`,
+                text: this.replies.userText(l, user, server.link),
+                card,
+                urlButton: { text: server.name, url: profileUrl },
+                switchButtons: [
+                    { text: "Недавний", query: `r ${prefix} ${user.nickname}` },
+                    { text: "Топ", query: `t ${prefix} ${user.nickname}` },
+                ],
+            };
+        } catch {
+            // A server that does not know this player simply drops out of the list.
+            return undefined;
+        }
+    }
+
+    /** Inline queries arrive on every keystroke, so identical ones are reused. */
+    private rememberInlineResults(key: string, results: IInlineUserResult[]): void {
+        const now = Date.now();
+        for (const [cachedKey, entry] of this.inlineResults) {
+            if (entry.expiresAt <= now) {
+                this.inlineResults.delete(cachedKey);
+            }
+        }
+        if (this.inlineResults.size >= INLINE_RESULT_CACHE_LIMIT) {
+            this.inlineResults.delete(this.inlineResults.keys().next().value);
+        }
+        this.inlineResults.set(key, { results, expiresAt: now + INLINE_RESULT_CACHE_MS });
     }
 
     private async prepareContext(ctx: IMessageContext): Promise<void> {

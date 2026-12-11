@@ -11,6 +11,7 @@ export interface IGameApi {
     getUserTopById?(id: number | string, mode?: number, limit?: number): Promise<IGameScore[]>;
     getUserRecent?(nickname: string, mode?: number, limit?: number): Promise<IGameScore>;
     getUserRecentById?(id: number | string, mode?: number, limit?: number): Promise<IGameScore>;
+    getUserRecentListById?(id: number | string, mode?: number, limit?: number): Promise<IGameScore[]>;
     getScore?(nickname: string, beatmapId: number, mode?: number, mods?: Mods): Promise<IGameScore>;
     getScoreByUid?(
         uid: number | string,

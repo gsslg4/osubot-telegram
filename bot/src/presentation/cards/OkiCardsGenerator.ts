@@ -18,6 +18,12 @@ import { ScoreSaberBeatmap } from "games/beatsaber/beatmaps/ScoreSaberBeatmap";
 import { downloadRemoteImage } from "infrastructure/http/RemoteImage";
 import { resolveScorePp, shouldDisplayPpEstimate } from "games/osu/performance/PPDisplay";
 import { runtimePaths } from "application/RuntimePaths";
+import { ProfileCardRenderer } from "presentation/cards/satori/ProfileCardRenderer";
+import { ScoreCardRenderer } from "presentation/cards/satori/ScoreCardRenderer";
+import { TopScoresCardRenderer } from "presentation/cards/satori/TopScoresCardRenderer";
+import { LeaderboardCardRenderer } from "presentation/cards/satori/LeaderboardCardRenderer";
+import { BeatmapCardRenderer } from "presentation/cards/satori/BeatmapCardRenderer";
+import { SatoriCardContext } from "presentation/cards/satori/SatoriCardContext";
 import { IScorePpDisplay } from "games/osu/performance/IScorePpDisplay";
 import { ILeaderboardResult } from "games/leaderboards/ILeaderboardResult";
 
@@ -38,6 +44,12 @@ export class OkiCardsGenerator {
     private readonly assetsDirectory: string;
     private countryCodes: CountryCodes;
     private flagsInited: boolean = false;
+    private readonly satori = new SatoriCardContext();
+    private readonly profileCard = new ProfileCardRenderer(this.satori);
+    private readonly scoreCard = new ScoreCardRenderer(this.satori);
+    private readonly topScoresCard = new TopScoresCardRenderer(this.satori);
+    private readonly leaderboardCard = new LeaderboardCardRenderer(this.satori);
+    private readonly beatmapCard = new BeatmapCardRenderer(this.satori);
 
     constructor() {
         this.assetsDirectory = runtimePaths.assets;
@@ -847,6 +859,10 @@ export class OkiCardsGenerator {
     }
 
     async generateScoreCard(score: IGameScore, beatmap: IBeatmap, l: ILocalizer): Promise<Buffer> {
+        return await this.scoreCard.render(score, beatmap, l);
+    }
+
+    private async generateScoreCardLegacy(score: IGameScore, beatmap: IBeatmap, l: ILocalizer): Promise<Buffer> {
         const canvas = Canvas.createCanvas(1080, 610);
         const ctx = canvas.getContext("2d");
 
@@ -953,6 +969,10 @@ export class OkiCardsGenerator {
     }
 
     async generateBeatmapInfoCard(beatmap: IBeatmap): Promise<Buffer> {
+        return await this.beatmapCard.renderInfo(beatmap);
+    }
+
+    private async generateBeatmapInfoCardLegacy(beatmap: IBeatmap): Promise<Buffer> {
         const canvas = Canvas.createCanvas(1080, 620);
         const ctx = canvas.getContext("2d");
 
@@ -1004,6 +1024,14 @@ export class OkiCardsGenerator {
     }
 
     async generateBeatmapPPCard(beatmap: IBeatmap, l: ILocalizer, args?: IPerformanceRequest): Promise<Buffer> {
+        return await this.beatmapCard.renderPp(beatmap, l, args);
+    }
+
+    private async generateBeatmapPPCardLegacy(
+        beatmap: IBeatmap,
+        l: ILocalizer,
+        args?: IPerformanceRequest
+    ): Promise<Buffer> {
         const canvas = Canvas.createCanvas(1080, 620);
         const ctx = canvas.getContext("2d");
 
@@ -1245,6 +1273,16 @@ export class OkiCardsGenerator {
         scores: IGameScore[],
         maps: IBeatmap[],
         user: IGameUser,
+        l: ILocalizer,
+        startNumber?: number
+    ): Promise<Buffer> {
+        return await this.topScoresCard.render(scores, maps, user, l, startNumber);
+    }
+
+    private async generateTopScoresCardLegacy(
+        scores: IGameScore[],
+        maps: IBeatmap[],
+        user: IGameUser,
         l: ILocalizer
     ): Promise<Buffer> {
         const canvas = Canvas.createCanvas(1200, 450);
@@ -1293,6 +1331,14 @@ export class OkiCardsGenerator {
         l: ILocalizer,
         startNumber: number
     ): Promise<Buffer> {
+        return await this.leaderboardCard.render(leaderboard, l, startNumber);
+    }
+
+    private async generateLeaderboardCardLegacy(
+        leaderboard: ILeaderboardResult,
+        l: ILocalizer,
+        startNumber: number
+    ): Promise<Buffer> {
         const canvas = Canvas.createCanvas(1200, 450);
         const ctx = canvas.getContext("2d");
         ctx.fillStyle = "#2a2226";
@@ -1335,7 +1381,15 @@ export class OkiCardsGenerator {
         return canvas.toBuffer("image/png");
     }
 
-    async generateUserCard(user: IGameUser, l: ILocalizer): Promise<Buffer> {
+    /**
+     * Профиль рисуется новым рендерером (satori); остальные карточки пока
+     * остаются на canvas.
+     */
+    async generateUserCard(user: IGameUser, l: ILocalizer, serverName: string): Promise<Buffer> {
+        return await this.profileCard.render(user, l, serverName);
+    }
+
+    private async generateUserCardLegacy(user: IGameUser, l: ILocalizer): Promise<Buffer> {
         const canvas = Canvas.createCanvas(1200, user.rankedPlay ? 816 : 624);
         const ctx = canvas.getContext("2d");
 

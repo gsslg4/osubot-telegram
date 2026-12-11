@@ -1,16 +1,27 @@
 # osubot-telegram
 
-Telegram bot for osu! — profiles, recent plays, top scores, map leaderboards, pp math and replay rendering, across bancho and a handful of private servers.
+Telegram bot for osu! — profiles, recent plays, top scores, map leaderboards, pp math and replay rendering, across Bancho and private servers.
 
 A fork of [Airkek/osubot-telegram](https://github.com/Airkek/osubot-telegram), which in turn started as a port of OctoDumb's [osubot-old](https://github.com/OctoDumb/osubot-old).
 
-**Bot:** [@osureplaybot](https://t.me/osureplaybot) · **Code:** [`morasooma`](https://github.com/gsslg4/osubot-telegram/tree/morasooma) branch
+**Bot:** [@osureplaybot](https://t.me/osureplaybot) · **Branches:** `master` & `morasooma`
 
 ## What this fork adds
 
-- **Morasooma.** The private osu!lazer server [morasooma.net](https://morasooma.net) runs a g0v0-server, so it speaks osu! API v2 and sits next to the others on the `m` prefix — profiles, top and recent scores, compare, leaderboards, replays, its own linked nickname and its own mode.
-- **Redrawn cards.** Every card — profile, score, top scores, leaderboard, beatmap and pp — is rendered with [satori](https://github.com/vercel/satori) instead of canvas, in one visual language.
-- **Inline mode.** `@osureplaybot <nickname>` in any chat asks every server at once and offers a card per server that knows the player. A prefix pins it to one: `@osureplaybot m peppy`.
+- **Morasooma.** The private osu!lazer server [morasooma.net](https://morasooma.net) runs a g0v0-server, so it speaks osu! API v2 and sits next to the others on the `m` prefix — profiles, top and recent scores, compare, leaderboards, replays, its own linked nickname and its own mode. Supports `/web-auth/login` with `Origin`/`Referer` headers and `Set-Cookie` token extraction.
+- **MD3 Expressive cards.** Every card — profile, score, top scores, leaderboard, beatmap and pp — is rendered with [satori](https://github.com/vercel/satori) + `resvg` in a Material 3 Expressive visual language:
+  - Dynamic color (`SchemeTonalSpot` via `@material/material-color-utilities`) extracted automatically from the profile banner/avatar or beatmap cover.
+  - Hero banner headers, segmented bento tiles, wavy SVG progress & difficulty bars, scalloped cookie grade badges, and multi-weight `Nunito` typography with full Cyrillic support.
+- **Inline mode 2.0.** Works in any chat:
+  - `@osureplaybot [m|s] [nickname]` — profile card with quick-switch buttons for recent & top scores.
+  - `@osureplaybot r [m|s] [nickname]` — recent score card with beatmap link.
+  - `@osureplaybot t [m|s] [nickname]` — top 5 scores card.
+  - Empty query without a linked account offers a native "Link osu! account" button (`start_parameter: onboarding`).
+- **Native Telegram UX.**
+  - Automatic localized `/` command menu via `setMyCommands` (EN & RU), including `/muser`, `/mrecent`, `/mtop` for Morasooma.
+  - Live `typing` chat action while fetching APIs, calculating pp, and rendering cards.
+  - In-place `◀️ 1 / 10 ▶️` pagination on `recent` (`s r` / `m r`) via `editMessageMedia` + direct beatmap URL button.
+  - Forum supergroup topic support (`message_thread_id`).
 
 ## Servers
 
@@ -26,9 +37,9 @@ Commands go as `<prefix> <command>`: `user`, `top`, `recent`, `compare`, `leader
 
 ## Running it
 
-Docker Compose brings up the bot, the osu! performance server, PostgreSQL and a local Telegram Bot API server. Full setup — Compose file, `.env.example` and the comments in it — is in the [upstream README](https://github.com/Airkek/osubot-telegram#run-with-docker-compose); nothing there changed in this fork.
+Docker Compose brings up the bot, the osu! performance server, PostgreSQL and a local Telegram Bot API server. Full setup — Compose file, `.env.example` and the comments in it — is in the [upstream README](https://github.com/Airkek/osubot-telegram#run-with-docker-compose).
 
-To build from this branch instead of the published image, point the bot service at the checkout:
+To build from source instead of the published image, point the bot service at the checkout:
 
 ```yaml
 osubot:
