@@ -11,11 +11,7 @@ interface UploadResponse {
     success: boolean;
     renderId?: number;
     error?: string;
-}
-
-interface Metadata {
-    resolution: string;
-    duration: number;
+    unavailable?: boolean;
 }
 
 class OrdinalWebSocket {
@@ -89,7 +85,15 @@ export class IssouBestRenderer implements IReplayRenderer {
     }
 
     public async available(): Promise<boolean> {
-        return true; // TODO
+        try {
+            const { data } = await axios.get("https://apis.issou.best/ordr/renders", {
+                params: { pageSize: 1 },
+                timeout: 5000,
+            });
+            return Array.isArray(data?.renders);
+        } catch {
+            return false;
+        }
     }
 
     public supportGameMode(mode: number): boolean {
@@ -105,6 +109,7 @@ export class IssouBestRenderer implements IReplayRenderer {
             return {
                 success: false,
                 error: uploadResponse.error,
+                unavailable: uploadResponse.unavailable,
             };
         }
 
@@ -119,21 +124,11 @@ export class IssouBestRenderer implements IReplayRenderer {
             };
         }
 
-        const meta = await this.fetchRenderMetadata(uploadResponse.renderId!);
         const url = await this.getVideoUrl(uploadResponse.renderId!);
 
         const video: IVideo = {
             url,
-            duration: meta.duration,
-            width: 1280,
-            height: 720,
         };
-
-        const resSplit = meta.resolution?.split("x");
-        if (resSplit?.length === 2) {
-            video.width = parseInt(resSplit[0], 10);
-            video.height = parseInt(resSplit[1], 10);
-        }
 
         global.logger.info(`Render worker: render done in ${timer.ms}`);
 
@@ -183,25 +178,37 @@ export class IssouBestRenderer implements IReplayRenderer {
             return {
                 success: false,
                 error: err.response?.data?.message || err.message,
+                unavailable: [40, 41].includes(err.response?.data?.errorCode),
             };
         }
     }
 
-    private async fetchRenderMetadata(renderId: number): Promise<Metadata> {
-        const { data } = await axios.get(`https://apis.issou.best/ordr/renders?renderID=${renderId}`);
-
-        if (!data.renders?.[0]) {
-            throw new Error("Render metadata not found");
-        }
-
-        return {
-            duration: data.renders[0].mapLength,
-            resolution: data.renders[0].resolution,
-        };
-    }
-
     private async getVideoUrl(renderId: number): Promise<string> {
-        const { data } = await axios.get(`https://apis.issou.best/dynlink/ordr/gen?id=${renderId}`);
-        return data.url;
+        let retryDelay = 1000;
+        for (;;) {
+            try {
+                const { data } = await axios.get(`https://apis.issou.best/dynlink/ordr/gen?id=${renderId}`, {
+                    timeout: 10000,
+                    signal: AbortSignal.timeout(10000),
+                });
+                if (typeof data?.url === "string" && data.url.trim()) {
+                    return data.url;
+                }
+                global.logger.warn(`Render worker: video URL for completed render ${renderId} is not ready`);
+            } catch (error) {
+                const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+                const retryable =
+                    axios.isAxiosError(error) &&
+                    (status === undefined || [404, 408, 429].includes(status) || status >= 500);
+                if (!retryable) {
+                    throw error;
+                }
+                global.logger.warn(
+                    `Render worker: retrying video URL for completed render ${renderId} (${error.code || status || error.name})`
+                );
+            }
+            await new Promise((resolve) => setTimeout(resolve, retryDelay));
+            retryDelay = Math.min(retryDelay * 2, 30000);
+        }
     }
 }

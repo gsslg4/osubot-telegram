@@ -1,7 +1,5 @@
 import { IMessageContext } from "core/IMessageContext";
 import { GameApiRegistry } from "games/GameApiRegistry";
-import { BanchoV2ApiClient } from "games/osu/server/bancho/BanchoV2ApiClient";
-import { MorasoomaApiClient } from "games/osu/server/g0v0/MorasoomaApiClient";
 import { OsuBeatmapProvider } from "games/osu/beatmaps/OsuBeatmapProvider";
 import { IBotRuntime } from "core/IBotRuntime";
 import { PendingCallback } from "core/PendingCallback";
@@ -15,11 +13,12 @@ import { Admin } from "commands/modules/admin/Admin";
 import { Akatsuki } from "commands/modules/akatsuki/Akatsuki";
 import { AkatsukiAutoPilot } from "commands/modules/akatsuki-autopilot/AkatsukiAutoPilot";
 import { AkatsukiRelax } from "commands/modules/akatsuki-relax/AkatsukiRelax";
+import { Morasooma } from "commands/modules/morasooma/Morasooma";
+import { MorasoomaRelax } from "commands/modules/morasooma-relax/MorasoomaRelax";
 import { Bancho } from "commands/modules/bancho/Bancho";
 import { BeatLeader } from "commands/modules/beatleader/BeatLeader";
 import { Gatari } from "commands/modules/gatari/Gatari";
 import { Main } from "commands/modules/main/Main";
-import { Morasooma } from "commands/modules/morasooma/Morasooma";
 import { Module } from "commands/Module";
 import { Ripple } from "commands/modules/ripple/Ripple";
 import { RippleRelax } from "commands/modules/ripple-relax/RippleRelax";
@@ -40,10 +39,11 @@ import { Command } from "commands/Command";
 import { ExternalId } from "core/ExternalId";
 import { Platform } from "core/Platform";
 import { performanceClient } from "infrastructure/performance/PerformanceClient";
-import { IRuntimeConfig } from "application/IRuntimeConfig";
+import { IApiCredentials } from "games/IApiCredentials";
 import { IRuntimeDependencies } from "application/IRuntimeDependencies";
 import { IRuntimePlatformServices } from "application/IRuntimePlatformServices";
 import { ModuleBuilderFunc } from "application/ModuleBuilderFunc";
+import { LinkServiceClient } from "infrastructure/link/LinkServiceClient";
 import { IInlineUserResult } from "application/IInlineUserResult";
 import { InlineCardStore } from "application/InlineCardStore";
 import { ServerModule } from "commands/ServerModule";
@@ -63,7 +63,8 @@ const INLINE_RESULT_CACHE_LIMIT = 200;
 
 const DEFAULT_MODULE_BUILDERS: ModuleBuilderFunc[] = [
     (runtime) => new Bancho(runtime),
-    (runtime) => new Morasooma(runtime),
+    (runtime) => (runtime.api.morasooma ? new Morasooma(runtime) : undefined),
+    (runtime) => (runtime.api.morasoomaRx ? new MorasoomaRelax(runtime) : undefined),
     (runtime) => new Gatari(runtime),
     (runtime) => new Ripple(runtime),
     (runtime) => new RippleRelax(runtime),
@@ -80,6 +81,7 @@ const DEFAULT_MODULE_BUILDERS: ModuleBuilderFunc[] = [
 export class ApplicationRuntime implements IBotRuntime {
     readonly storage: IApplicationStorage;
     readonly api: GameApiRegistry;
+    readonly linkService: LinkServiceClient;
     readonly osuBeatmapProvider: OsuBeatmapProvider;
     readonly templates: ITemplateStorage;
     readonly chatBeatmaps: ChatBeatmapCache;
@@ -98,6 +100,7 @@ export class ApplicationRuntime implements IBotRuntime {
         start: "osu onboarding",
         help: "osu help",
         settings: "osu settings",
+        topicbot: "osu topic",
         user: "s u",
         recent: "s r",
         top_scores: "s t",
@@ -145,6 +148,7 @@ export class ApplicationRuntime implements IBotRuntime {
     constructor(dependencies: IRuntimeDependencies) {
         this.storage = dependencies.storage;
         this.api = dependencies.api;
+        this.linkService = dependencies.linkService ?? new LinkServiceClient();
         this.osuBeatmapProvider = dependencies.osuBeatmapProvider;
         this.templates = dependencies.templates;
         this.chatBeatmaps = dependencies.chatBeatmaps;
@@ -158,7 +162,7 @@ export class ApplicationRuntime implements IBotRuntime {
     }
 
     static create(
-        config: IRuntimeConfig,
+        credentials: IApiCredentials,
         storage: IPlatformStorageHost,
         platforms: IRuntimePlatformServices[]
     ): ApplicationRuntime {
@@ -196,20 +200,14 @@ export class ApplicationRuntime implements IBotRuntime {
             addPhotoDoc: (url) => currentMediaProvider().addPhotoDoc(url),
             getPhotoDoc: (url) => currentMediaProvider().getPhotoDoc(url),
         };
-        const banchoApi = new BanchoV2ApiClient(config.banchoAppId, config.banchoClientSecret);
-        const morasoomaApi = new MorasoomaApiClient(
-            config.morasoomaApiBase,
-            config.morasoomaAppId,
-            config.morasoomaClientSecret,
-            config.morasoomaUsername,
-            config.morasoomaPassword
-        );
-        const osuBeatmapProvider = new OsuBeatmapProvider(banchoApi, storage.beatmaps);
+        const api = new GameApiRegistry(credentials);
+        const osuBeatmapProvider = new OsuBeatmapProvider(api, storage.beatmaps);
         const cards = new OkiCardsGenerator();
 
         return new ApplicationRuntime({
             storage,
-            api: new GameApiRegistry(banchoApi, morasoomaApi),
+            api,
+            linkService: new LinkServiceClient(process.env.OSU_LINK_API_URL, process.env.OSU_LINK_PAGE_URL),
             osuBeatmapProvider,
             templates: LegacyTextTemplates,
             chatBeatmaps: new ChatBeatmapCache(),
@@ -237,7 +235,8 @@ export class ApplicationRuntime implements IBotRuntime {
             global.logger.error("Failed to authenticate against the Morasooma API", error);
         }
         await this.performanceClient?.health();
-        this.modules.push(...this.moduleBuilders.map((builder) => builder(this)));
+        const modules = this.moduleBuilders.map((builder) => builder(this));
+        this.modules.push(...modules.filter((module): module is Module => module !== undefined));
     }
 
     async markStarted(platform: Platform, identity: IBotIdentity, publicLink: string): Promise<void> {
@@ -282,6 +281,9 @@ export class ApplicationRuntime implements IBotRuntime {
         if (await ctx.checkFeature("plaintext-overrides")) {
             ctx.applyTextOverrides(this.textAliases);
         }
+        if (!(await this.isTopicEnabled(ctx)) && !(await this.isTopicControlCommand(ctx))) {
+            return;
+        }
 
         this.totalMessages++;
         await this.storage.telemetry.logMessage(ctx);
@@ -302,6 +304,10 @@ export class ApplicationRuntime implements IBotRuntime {
 
     private async handleCallbackQueryInPlatform(ctx: IMessageContext): Promise<boolean> {
         await this.prepareContext(ctx);
+        if (!(await this.isTopicEnabled(ctx))) {
+            await ctx.acknowledge();
+            return true;
+        }
         await ctx.ensureUserInfoUpdated();
         await this.storage.telemetry.logMessage(ctx);
         return await this.processCommands(ctx);
@@ -319,6 +325,9 @@ export class ApplicationRuntime implements IBotRuntime {
         await this.prepareContext(ctx);
         await ctx.ensureUserInfoUpdated();
         ctx.applyTextOverrides({ [sourceCommand]: alias });
+        if (!(await this.isTopicEnabled(ctx)) && !(await this.isTopicControlCommand(ctx))) {
+            return;
+        }
         await this.storage.telemetry.logMessage(ctx);
         await this.processCommands(ctx);
     }
@@ -329,6 +338,9 @@ export class ApplicationRuntime implements IBotRuntime {
 
     private async handleRateLimitInPlatform(ctx: IMessageContext): Promise<void> {
         await this.prepareContext(ctx);
+        if (!(await this.isTopicEnabled(ctx))) {
+            return;
+        }
         await ctx.ensureUserInfoUpdated();
         await ctx.activateLocalizer();
         await this.storage.telemetry.logMessage(ctx);
@@ -843,6 +855,28 @@ ${profileUrl}`,
                 : Promise.resolve(undefined),
         ]);
         ctx.bindIdentity({ user, chat, replyUser });
+    }
+
+    private async isTopicEnabled(ctx: IMessageContext): Promise<boolean> {
+        if (ctx.platform !== "telegram" || !ctx.isInGroupChat || ctx.topicId === undefined) {
+            return true;
+        }
+        return await this.storage.chatSettings.isTopicEnabled(ctx.chatId, ctx.topicId);
+    }
+
+    private async isTopicControlCommand(ctx: IMessageContext): Promise<boolean> {
+        if (ctx.platform !== "telegram" || !ctx.isInGroupChat) {
+            return false;
+        }
+        for (const module of this.modules) {
+            if (module.name !== "Main") {
+                continue;
+            }
+            if (module.checkContext(ctx)?.command.name === "topic") {
+                return await ctx.isSenderAdmin();
+            }
+        }
+        return false;
     }
 
     private async processCallback(ctx: IMessageContext, ticket: string, callback: PendingCallback): Promise<void> {

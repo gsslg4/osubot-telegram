@@ -33,12 +33,20 @@ export class OsuReplay extends Command {
                 }
                 switch (messagePayload[0]) {
                     // Payload kept for buttons sent before the server was encoded.
-                    case "render_bancho": {
+                    case "render_bancho":
+                    case "render_morasooma": {
                         const scoreId = Number(messagePayload[1]);
                         if (isNaN(scoreId)) {
                             return;
                         }
-                        file = await this.module.bot.api.bancho.downloadReplay(scoreId);
+                        const api = {
+                            render_bancho: this.module.bot.api.bancho,
+                            render_morasooma: this.module.bot.api.morasooma,
+                        }[messagePayload[0]];
+                        if (!api) {
+                            return;
+                        }
+                        file = await api.downloadReplay(scoreId);
                         break;
                     }
                     case "render": {
@@ -121,9 +129,10 @@ export class OsuReplay extends Command {
                 !this.renderer.supportGameMode(replay.mode) &&
                 this.experimental_renderer.supportGameMode(replay.mode);
 
-            const useExperimental = settings.experimental_renderer || fallbackToExperimental;
+            let useExperimental = settings.experimental_renderer || fallbackToExperimental;
 
-            const renderer = useExperimental ? this.experimental_renderer : this.renderer;
+            let renderer = useExperimental ? this.experimental_renderer : this.renderer;
+            let rendererSwitched = fallbackToExperimental;
             const canRender =
                 process.env.RENDER_REPLAYS === "true" && settingsAllowed && renderer.supportGameMode(replay.mode);
             if (
@@ -148,10 +157,29 @@ export class OsuReplay extends Command {
                   ? ctx.tr("cant-render")
                   : "";
 
-            if (canRender && useExperimental) {
-                renderAdditional += "\n" + ctx.tr("experimental-renderer-warning");
-            }
             let needRender = canRender;
+            if (needRender && !(await renderer.available())) {
+                const alternative = useExperimental ? this.renderer : this.experimental_renderer;
+                if (alternative.supportGameMode(replay.mode) && (await alternative.available())) {
+                    useExperimental = !useExperimental;
+                    renderer = alternative;
+                    rendererSwitched = true;
+                    renderAdditional +=
+                        "\n" + ctx.tr("renderer-fallback", { renderer: useExperimental ? "orv" : "o!rdr" });
+                } else {
+                    needRender = false;
+                    renderAdditional =
+                        "\n\n" +
+                        (fallbackToExperimental
+                            ? ctx.tr("experimental-gamemode-unavailable")
+                            : ctx.tr("renderer-unavailable", {
+                                  renderer: useExperimental ? "orv" : "o!rdr",
+                              }));
+                }
+            }
+            if (needRender) {
+                renderAdditional += "\n" + ctx.tr("renderer-in-use", { renderer: useExperimental ? "orv" : "o!rdr" });
+            }
             if (
                 needRender &&
                 !(useExperimental && ctx.isFromOwner) // allow admin to use experimental renderer without timeout
@@ -172,25 +200,6 @@ export class OsuReplay extends Command {
                 renderAdditional = "\n\n" + ctx.tr("renderer-no-replay-frames");
                 needRender = false;
                 this.removeLimit(ctx.senderId);
-            }
-
-            if (needRender) {
-                const rendererAvailable = await renderer.available();
-                if (!rendererAvailable) {
-                    needRender = false;
-                    if (fallbackToExperimental) {
-                        renderAdditional = "\n\n" + ctx.tr("experimental-gamemode-unavailable");
-                    } else {
-                        const rendererName = useExperimental ? "experimental" : "o!rdr";
-                        renderAdditional =
-                            "\n\n" +
-                            ctx.tr("renderer-unavailable", {
-                                renderer: rendererName,
-                            });
-                    }
-
-                    this.removeLimit(ctx.senderId);
-                }
             }
 
             const maxSongLengthMinutes = 15;
@@ -271,18 +280,30 @@ export class OsuReplay extends Command {
             };
 
             await this.module.bot.storage.telemetry.logRenderStart(ctx, replay.mode, useExperimental);
-            const replayResponse = await renderer.render(file, renderSettings);
+            let replayResponse = await renderer.render(file, renderSettings);
+            if (
+                !replayResponse.success &&
+                replayResponse.unavailable &&
+                !useExperimental &&
+                !rendererSwitched &&
+                this.experimental_renderer.supportGameMode(replay.mode) &&
+                (await this.experimental_renderer.available())
+            ) {
+                await this.module.bot.storage.telemetry.logRenderFailed(ctx, replay.mode, replayResponse.error, false);
+                renderer = this.experimental_renderer;
+                useExperimental = true;
+                await ctx.reply(
+                    ctx.tr("renderer-fallback", { renderer: "orv" }) +
+                        "\n" +
+                        ctx.tr("renderer-in-use", { renderer: "orv" })
+                );
+                await this.module.bot.storage.telemetry.logRenderStart(ctx, replay.mode, true);
+                replayResponse = await renderer.render(file, renderSettings);
+            }
 
             if (replayResponse.success) {
-                await this.module.bot.storage.telemetry.logRenderSuccess(ctx, replay.mode, useExperimental);
-                await ctx.reply("", {
-                    video: {
-                        url: replayResponse.video.url,
-                        width: replayResponse.video.width,
-                        height: replayResponse.video.height,
-                        duration: Math.ceil(beatmap.stats.length),
-                    },
-                });
+                const metadata = await ctx.replyVideo("", replayResponse.video);
+                await this.module.bot.storage.telemetry.logRenderSuccess(ctx, replay.mode, useExperimental, metadata);
             } else {
                 await this.module.bot.storage.telemetry.logRenderFailed(
                     ctx,
@@ -305,7 +326,7 @@ export class OsuReplay extends Command {
                 } else if (replayResponse.error.includes("This player is banned from o!rdr")) {
                     await ctx.reply(ctx.tr("ordr-ban-warning"));
                 } else if (replayResponse.error.includes("o!rdr is not ready to take render jobs at the moment")) {
-                    const rendererName = useExperimental ? "experimental" : "o!rdr";
+                    const rendererName = useExperimental ? "orv" : "o!rdr";
                     await ctx.reply(
                         ctx.tr("renderer-unavailable", {
                             renderer: rendererName,
@@ -335,7 +356,10 @@ export class OsuReplay extends Command {
         return (
             (ctx.hasFile() && ctx.getFileName()?.endsWith(".osr")) ||
             (ctx.messagePayload &&
-                (ctx.messagePayload.startsWith("render_bancho:") || ctx.messagePayload.startsWith("render:") || ctx.messagePayload.startsWith("render_file:")))
+                (ctx.messagePayload.startsWith("render_bancho:") ||
+                    (!!this.module.bot.api.morasooma && ctx.messagePayload.startsWith("render_morasooma:")) ||
+                    ctx.messagePayload.startsWith("render:") ||
+                    ctx.messagePayload.startsWith("render_file:")))
         );
     }
 

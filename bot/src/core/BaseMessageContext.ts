@@ -1,6 +1,9 @@
 import { IMessageContext } from "core/IMessageContext";
 import { IReplyMessage } from "core/IReplyMessage";
 import { ISendOptions } from "core/ISendOptions";
+import { IVideoMetadata } from "core/IVideoMetadata";
+import { IVideoMeasurements } from "core/IVideoMeasurements";
+import { probeRemoteVideoMetadata } from "infrastructure/video/RemoteVideoMetadata";
 import { ITextLinkEntity } from "core/ITextLinkEntity";
 import fs from "node:fs/promises";
 import { TranslateFunction } from "localization/ILocalizer";
@@ -31,6 +34,7 @@ interface BaseMessageContextOptions {
     platform: Platform;
     externalChatId: ExternalId;
     externalSenderId: ExternalId;
+    topicId?: number;
     ownerId: ExternalId;
     plainText?: string;
     plainPayload?: string;
@@ -55,6 +59,7 @@ export abstract class BaseMessageContext implements IMessageContext {
     readonly platform: Platform;
     readonly externalChatId: ExternalId;
     readonly externalSenderId: ExternalId;
+    readonly topicId?: number;
     readonly plainText?: string;
     readonly plainPayload?: string;
     readonly replyMessage?: IReplyMessage;
@@ -85,6 +90,7 @@ export abstract class BaseMessageContext implements IMessageContext {
         this.platform = options.platform;
         this.externalChatId = options.externalChatId;
         this.externalSenderId = options.externalSenderId;
+        this.topicId = options.topicId;
         this.ownerId = options.ownerId;
         this.plainText = options.plainText;
         this.plainPayload = options.plainPayload;
@@ -253,6 +259,24 @@ export abstract class BaseMessageContext implements IMessageContext {
         } catch {
             global.logger.fatal(`Failed to remove file: ${this.tmpFile}`);
         }
+    }
+
+    async replyVideo(
+        text: string,
+        video: IVideoMetadata,
+        options?: Omit<ISendOptions, "video" | "photo">
+    ): Promise<IVideoMeasurements> {
+        const metadata = await probeRemoteVideoMetadata(video.url);
+        await this.reply(text, {
+            ...options,
+            video: {
+                ...video,
+                width: metadata.width ?? video.width,
+                height: metadata.height ?? video.height,
+                duration: metadata.durationSeconds === undefined ? video.duration : Math.ceil(metadata.durationSeconds),
+            },
+        });
+        return metadata;
     }
 
     protected abstract createTranslate(language?: Language): Promise<TranslateFunction>;

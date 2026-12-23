@@ -939,6 +939,30 @@ const migrations: IMigration[] = [
             return true;
         },
     },
+    {
+        version: 38,
+        name: "Record rendered video duration and size",
+        process: async (db) => {
+            await db.run(`ALTER TABLE bot_events_render
+                          ADD COLUMN video_duration_seconds DOUBLE PRECISION,
+                          ADD COLUMN video_size_bytes BIGINT`);
+            return true;
+        },
+    },
+    {
+        version: 39,
+        name: "Add per-topic chat settings",
+        process: async (db) => {
+            await db.run(`CREATE TABLE chat_topic_settings
+                          (
+                              chat_id  BIGINT NOT NULL REFERENCES platform_chats (id) ON DELETE CASCADE,
+                              topic_id BIGINT NOT NULL,
+                              enabled  BOOLEAN NOT NULL DEFAULT true,
+                              PRIMARY KEY (chat_id, topic_id)
+                          )`);
+            return true;
+        },
+    },
 ];
 
 export async function applyMigrations(db: ISqlDatabase) {

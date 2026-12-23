@@ -1,11 +1,10 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
 namespace OsuPerformanceServer;
 
-internal sealed class BeatmapStore
+internal sealed class BeatmapStore : IDisposable
 {
     private const int maxBeatmapSize = 50 * 1024 * 1024;
     private static readonly Regex md5Pattern = new("^[a-f0-9]{32}$", RegexOptions.Compiled);
@@ -13,15 +12,14 @@ internal sealed class BeatmapStore
     private readonly IHttpClientFactory httpClientFactory;
     private readonly ILogger<BeatmapStore> logger;
     private readonly string cachePath;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> locks = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim[] gates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     public BeatmapStore(IHttpClientFactory httpClientFactory, IConfiguration configuration, ILogger<BeatmapStore> logger)
     {
         this.httpClientFactory = httpClientFactory;
         this.logger = logger;
         cachePath = Path.GetFullPath(
-            configuration["BEATMAP_CACHE_PATH"]
-            ?? Path.Combine(AppContext.BaseDirectory, "beatmap-cache"));
+            configuration["BEATMAP_CACHE_PATH"] ?? Path.Combine(AppContext.BaseDirectory, "beatmap-cache"));
         Directory.CreateDirectory(cachePath);
     }
 
@@ -32,45 +30,31 @@ internal sealed class BeatmapStore
         CancellationToken cancellationToken)
     {
         string expected = NormalizeMd5(expectedMd5);
-        if (expected.Length > 0)
+        string hash = expected;
+        if (suppliedContent.Length > 0)
         {
-            string cachedPath = PathForHash(expected);
-            if (File.Exists(cachedPath))
-                return new FileWorkingBeatmap(cachedPath);
+            hash = HashContent(suppliedContent, beatmapId);
+            RequireExpectedHash(beatmapId, expected, hash);
         }
 
-        string lockKey = expected.Length > 0 ? expected : $"id:{beatmapId}";
-        SemaphoreSlim gate = locks.GetOrAdd(lockKey, static _ => new SemaphoreSlim(1, 1));
+        string lockKey = hash.Length > 0 ? hash : $"id:{beatmapId}";
+        SemaphoreSlim gate = gates[(uint)StringComparer.Ordinal.GetHashCode(lockKey) % gates.Length];
         await gate.WaitAsync(cancellationToken);
         try
         {
-            if (expected.Length > 0)
-            {
-                string cachedPath = PathForHash(expected);
-                if (File.Exists(cachedPath))
-                    return new FileWorkingBeatmap(cachedPath);
-            }
+            if (hash.Length > 0 && await ReadCachedAsync(hash, beatmapId, cancellationToken) is { } cached)
+                return cached;
 
             byte[] content = suppliedContent.Length > 0
                 ? suppliedContent.ToArray()
                 : await DownloadAsync(beatmapId, cancellationToken);
-            ValidateContent(content, beatmapId);
+            string actual = HashContent(content, beatmapId);
+            RequireExpectedHash(beatmapId, expected, actual);
 
-            string actual = Convert.ToHexString(MD5.HashData(content)).ToLowerInvariant();
-            string actualPath = PathForHash(actual);
-            await StoreAsync(actualPath, content, cancellationToken);
-
-            if (expected.Length > 0 && !string.Equals(expected, actual, StringComparison.Ordinal))
-            {
-                logger.LogWarning(
-                    "Beatmap {BeatmapId} hash mismatch: expected {ExpectedHash}, downloaded {ActualHash}",
-                    beatmapId,
-                    expected,
-                    actual);
-                throw new BeatmapHashMismatchException(beatmapId, expected, actual);
-            }
-
-            return new FileWorkingBeatmap(actualPath);
+            cancellationToken.ThrowIfCancellationRequested();
+            FileWorkingBeatmap beatmap = Decode(content, actual);
+            await StoreAsync(PathForHash(actual), content, cancellationToken);
+            return beatmap;
         }
         finally
         {
@@ -78,32 +62,59 @@ internal sealed class BeatmapStore
         }
     }
 
-    private async Task<byte[]> DownloadAsync(long beatmapId, CancellationToken cancellationToken)
+    public void Dispose()
     {
-        if (beatmapId <= 0)
-            throw new ArgumentOutOfRangeException(nameof(beatmapId), "A positive beatmap id or content is required");
-
-        HttpClient client = httpClientFactory.CreateClient("beatmaps");
-        using HttpResponseMessage response = await client.GetAsync(
-            beatmapId.ToString(CultureInfo.InvariantCulture),
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
-        response.EnsureSuccessStatusCode();
-        if (response.Content.Headers.ContentLength is > maxBeatmapSize)
-            throw new InvalidDataException($"Beatmap {beatmapId} exceeds the {maxBeatmapSize} byte limit");
-
-        byte[] content = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        if (content.Length > maxBeatmapSize)
-            throw new InvalidDataException($"Beatmap {beatmapId} exceeds the {maxBeatmapSize} byte limit");
-        return content;
+        foreach (SemaphoreSlim gate in gates)
+            gate.Dispose();
     }
 
-    private static void ValidateContent(byte[] content, long beatmapId)
+    private async Task<FileWorkingBeatmap?> ReadCachedAsync(string hash, long beatmapId, CancellationToken cancellationToken)
     {
-        string header = System.Text.Encoding.UTF8.GetString(content.AsSpan(0, Math.Min(content.Length, 64)))
-            .TrimStart('\uFEFF');
-        if (!header.StartsWith("osu file format v", StringComparison.Ordinal))
-            throw new InvalidDataException($"Beatmap {beatmapId} is not a valid .osu file");
+        string path = PathForHash(hash);
+        if (!File.Exists(path))
+            return null;
+
+        byte[] content;
+        try
+        {
+            content = await File.ReadAllBytesAsync(path, cancellationToken);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (HashContent(content, beatmapId) != hash)
+                throw new InvalidDataException("Cached beatmap checksum does not match its filename");
+        }
+        catch (InvalidDataException error)
+        {
+            logger.LogWarning(error, "Discarding invalid beatmap cache entry {Hash}", hash);
+            File.Delete(path);
+            return null;
+        }
+        return Decode(content, hash);
+    }
+
+    private static FileWorkingBeatmap Decode(byte[] content, string hash)
+    {
+        var beatmap = FileWorkingBeatmap.FromBytes(content);
+        beatmap.BeatmapInfo.MD5Hash = hash;
+        return beatmap;
+    }
+
+    private string PathForHash(string hash) => Path.Combine(cachePath, $"{hash}.osu");
+
+    private void RequireExpectedHash(long beatmapId, string expected, string actual)
+    {
+        if (expected.Length == 0 || expected == actual)
+            return;
+        logger.LogWarning(
+            "Beatmap {BeatmapId} hash mismatch: expected {ExpectedHash}, downloaded {ActualHash}",
+            beatmapId, expected, actual);
+        throw new BeatmapHashMismatchException(beatmapId, expected, actual);
     }
 
     private static async Task StoreAsync(string path, byte[] content, CancellationToken cancellationToken)
@@ -121,7 +132,6 @@ internal sealed class BeatmapStore
             }
             catch (IOException) when (File.Exists(path))
             {
-                File.Delete(temporaryPath);
             }
         }
         finally
@@ -131,9 +141,45 @@ internal sealed class BeatmapStore
         }
     }
 
-    private string PathForHash(string hash) => Path.Combine(cachePath, $"{hash}.osu");
+    private async Task<byte[]> DownloadAsync(long beatmapId, CancellationToken cancellationToken)
+    {
+        if (beatmapId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(beatmapId), "A positive beatmap id or content is required");
 
-    private static string NormalizeMd5(string? value)
+        HttpClient client = httpClientFactory.CreateClient("beatmaps");
+        using HttpResponseMessage response = await client.GetAsync(
+            beatmapId.ToString(CultureInfo.InvariantCulture),
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength is > maxBeatmapSize)
+            throw new InvalidDataException($"Beatmap {beatmapId} exceeds the {maxBeatmapSize} byte limit");
+
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var content = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        int count;
+        while ((count = await stream.ReadAsync(buffer, cancellationToken)) > 0)
+        {
+            if (content.Length + count > maxBeatmapSize)
+                throw new InvalidDataException($"Beatmap {beatmapId} exceeds the {maxBeatmapSize} byte limit");
+            content.Write(buffer, 0, count);
+        }
+        return content.ToArray();
+    }
+
+    internal static string HashContent(ReadOnlyMemory<byte> content, long beatmapId)
+    {
+        if (content.Length > maxBeatmapSize)
+            throw new InvalidDataException($"Beatmap {beatmapId} exceeds the {maxBeatmapSize} byte limit");
+        string header = System.Text.Encoding.UTF8.GetString(content.Span[..Math.Min(content.Length, 64)])
+            .TrimStart('\uFEFF');
+        if (!header.StartsWith("osu file format v", StringComparison.Ordinal))
+            throw new InvalidDataException($"Beatmap {beatmapId} is not a valid .osu file");
+        return Convert.ToHexString(MD5.HashData(content.Span)).ToLowerInvariant();
+    }
+
+    internal static string NormalizeMd5(string? value)
     {
         string normalized = value?.Trim().ToLowerInvariant() ?? string.Empty;
         if (normalized.Length > 0 && !md5Pattern.IsMatch(normalized))

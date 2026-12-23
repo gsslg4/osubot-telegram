@@ -4,14 +4,18 @@ import { AkatsukiApiClient } from "games/osu/server/ripple_based/Akatsuki/Akatsu
 import { AkatsukiRelaxApiClient } from "games/osu/server/ripple_based/Akatsuki/AkatsukiRelaxApiClient";
 import { AkatsukiAutopilotApiClient } from "games/osu/server/ripple_based/Akatsuki/AkatsukiAutopilotApiClient";
 import { BanchoV2ApiClient } from "games/osu/server/bancho/BanchoV2ApiClient";
-import { MorasoomaApiClient } from "games/osu/server/g0v0/MorasoomaApiClient";
 import { BeatLeaderApiClient } from "games/beatsaber/api/BeatLeaderApiClient";
 import { ScoreSaberApiClient } from "games/beatsaber/api/ScoreSaberApiClient";
 import { RippleRelaxApiClient } from "games/osu/server/ripple_based/ripple/RippleRelaxApiClient";
 
+import { MorasoomaApiClient } from "games/osu/server/g0v0/MorasoomaApiClient";
+import { MorasoomaRelaxApiClient } from "games/osu/server/morasooma/MorasoomaRelaxApiClient";
+import { IApiCredentials } from "games/IApiCredentials";
+
 class GameApiRegistry {
-    readonly bancho: BanchoV2ApiClient;
     readonly morasooma: MorasoomaApiClient;
+    readonly morasoomaRx?: MorasoomaRelaxApiClient;
+    readonly bancho: BanchoV2ApiClient;
     readonly gatari: GatariApiClient;
     readonly ripple: RippleApiClient;
     readonly rippleRx: RippleRelaxApiClient;
@@ -20,9 +24,19 @@ class GameApiRegistry {
     readonly akatsukiAp: AkatsukiAutopilotApiClient;
     readonly beatleader: BeatLeaderApiClient;
     readonly scoresaber: ScoreSaberApiClient;
-    constructor(bancho: BanchoV2ApiClient, morasooma: MorasoomaApiClient) {
-        this.bancho = bancho;
-        this.morasooma = morasooma;
+    constructor(credentials: IApiCredentials) {
+        this.bancho = new BanchoV2ApiClient(credentials.banchoClientId, credentials.banchoClientSecret);
+        this.morasooma = new MorasoomaApiClient(
+            credentials.morasoomaApiBase,
+            credentials.morasoomaAppId ?? credentials.morasoomaClientId,
+            credentials.morasoomaClientSecret,
+            credentials.morasoomaUsername,
+            credentials.morasoomaPassword
+        );
+        const rxClientId = credentials.morasoomaClientId ?? credentials.morasoomaAppId;
+        if (Number.isSafeInteger(rxClientId) && rxClientId > 0 && credentials.morasoomaClientSecret?.trim()) {
+            this.morasoomaRx = new MorasoomaRelaxApiClient(rxClientId, credentials.morasoomaClientSecret);
+        }
         this.gatari = new GatariApiClient();
         this.ripple = new RippleApiClient();
         this.rippleRx = new RippleRelaxApiClient();

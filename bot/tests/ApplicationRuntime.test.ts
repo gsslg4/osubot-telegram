@@ -1,8 +1,16 @@
-import { expect, test } from "@jest/globals";
+import { afterEach, expect, jest, test } from "@jest/globals";
 import { ApplicationRuntime } from "../src/application/ApplicationRuntime";
 import { IRuntimeDependencies } from "../src/application/IRuntimeDependencies";
 import { IMessageIdentity } from "../src/core/IMessageIdentity";
 import { createTestStorage } from "./fakes/ApplicationStorageFake";
+import { GameApiRegistry } from "../src/games/GameApiRegistry";
+import { PlatformStorage } from "../src/core/PlatformStorage";
+import { IMessageContext } from "../src/core/IMessageContext";
+import { ICommandArgs } from "../src/commands/ICommandArgs";
+import * as cards from "../src/presentation/cards/OkiCardsGenerator";
+import * as renderers from "../src/games/osu/replays/rendering/IssouBestRenderer";
+
+afterEach(() => jest.restoreAllMocks());
 
 global.logger = {
     info() {},
@@ -32,6 +40,64 @@ function createDependencies(overrides: Partial<IRuntimeDependencies> = {}): IRun
         ...overrides,
     } as IRuntimeDependencies;
 }
+
+test.each([
+    ["missing credentials", {}, false],
+    ["missing secret", { morasoomaClientId: 78 }, false],
+    ["missing client ID", { morasoomaClientSecret: "morasooma-client-secret" }, false],
+    ["complete credentials", { morasoomaClientId: 78, morasoomaClientSecret: "morasooma-client-secret" }, true],
+] as const)("runtime enables Morasooma only with complete credentials: %s", async (_name, credentials, enabled) => {
+    jest.spyOn(renderers, "IssouBestRenderer").mockImplementation(() => ({}) as never);
+    const api = new GameApiRegistry({ banchoClientId: 1, banchoClientSecret: "secret", ...credentials });
+    const banchoLogin = jest.spyOn(api.bancho, "login").mockResolvedValue();
+    const runtime = new ApplicationRuntime(createDependencies({ api, moduleBuilders: undefined }));
+
+    await runtime.initialize();
+
+    expect(banchoLogin).toHaveBeenCalledTimes(1);
+    expect(Boolean(api.morasooma)).toBe(enabled);
+    expect(Boolean(api.morasoomaRx)).toBe(enabled);
+    expect(runtime.modules.some((module) => module.name === "Bancho")).toBe(true);
+    expect(runtime.modules.some((module) => module.name === "Morasooma")).toBe(enabled);
+    expect(runtime.modules.some((module) => module.name === "Morasooma!Relax")).toBe(enabled);
+
+    const reply = jest.fn<IMessageContext["reply"]>(async () => {});
+    const ctx = { reply, tr: (key: string) => key, isFromOwner: true } as unknown as IMessageContext;
+    const main = runtime.modules.find((module) => module.name === "Main");
+    const help = main.commands.find((command) => command.name === "help");
+    await help.function(ctx, help, { full: ["osu_servers"] } as ICommandArgs);
+    expect(reply.mock.calls[0][0].includes("Morasooma")).toBe(enabled);
+    expect(reply.mock.calls[0][0].includes("Morasooma!Relax — mx, ьч")).toBe(enabled);
+
+    const admin = runtime.modules.find((module) => module.name === "Admin");
+    const clear = admin.commands.find((command) => command.name === "clear");
+    await clear.function(ctx, clear, { full: ["nick"] } as ICommandArgs);
+    expect(JSON.stringify(reply.mock.calls[1][1].keyboard).includes("morasooma")).toBe(enabled);
+});
+
+test("runtime beatmap provider uses the Bancho client created by its registry", async () => {
+    jest.spyOn(cards, "OkiCardsGenerator").mockImplementation(() => ({}) as never);
+    const storage = new PlatformStorage([createTestStorage()]);
+    const runtime = ApplicationRuntime.create(
+        { banchoClientId: 42, banchoClientSecret: "bancho-client-secret" },
+        storage,
+        [
+            {
+                platform: "telegram",
+                createMediaAttachmentProvider: () => ({ addPhotoDoc: async () => "", getPhotoDoc: async () => "" }),
+                sendMessage: async () => {},
+            },
+        ]
+    );
+    const marker = new Error("Stop before beatmap calculation");
+    const request = jest.spyOn(runtime.api.bancho, "getBeatmap").mockRejectedValue(marker);
+
+    await expect(runtime.osuBeatmapProvider.getBeatmapById(123)).rejects.toBe(marker);
+    await expect(runtime.osuBeatmapProvider.getBeatmapByHash("beatmap-hash")).rejects.toBe(marker);
+    expect(request.mock.calls).toEqual([[123], ["beatmap-hash"]]);
+    expect(runtime.api.bancho.app_id).toBe(42);
+    expect(runtime.api.morasooma).toBeUndefined();
+});
 
 test("runtime initializes injected services and dispatches a matching command", async () => {
     const calls: string[] = [];
@@ -88,6 +154,110 @@ test("runtime initializes injected services and dispatches a matching command", 
 
     expect(factoryRuntime).toBe(runtime);
     expect(calls).toEqual(["database", "ignored", "api", "context", "stats", "command"]);
+});
+
+test.each([
+    ["enabled", true, 1],
+    ["disabled", false, 0],
+] as const)("runtime handles messages in a Telegram topic when it is %s", async (_state, enabled, expectedRuns) => {
+    const storage = createTestStorage();
+    const isTopicEnabled = jest.fn<(chatId: number, topicId: number) => Promise<boolean>>(async () => enabled);
+    storage.chatSettings.isTopicEnabled = isTopicEnabled;
+    const commandProcess = jest.fn(async () => {});
+    const command = { name: "test", process: commandProcess };
+    const runtime = new ApplicationRuntime(
+        createDependencies({
+            storage,
+            moduleBuilders: [
+                () =>
+                    ({
+                        name: "Test",
+                        commands: [command],
+                        checkContext: () => ({ command }),
+                    }) as never,
+            ],
+        })
+    );
+    await runtime.initialize();
+
+    await runtime.handleMessage({
+        platform: "telegram",
+        externalSenderId: 1,
+        externalChatId: 2,
+        senderId: 1,
+        userId: 1,
+        chatId: 2,
+        topicId: 44,
+        isInGroupChat: true,
+        bindIdentity() {},
+        ensureUserInfoUpdated: async () => {},
+        checkFeature: async () => false,
+    } as never);
+
+    expect(isTopicEnabled).toHaveBeenCalledWith(2, 44);
+    expect(commandProcess).toHaveBeenCalledTimes(expectedRuns);
+});
+
+test.each([
+    ["group administrator", true, 1],
+    ["regular group member", false, 0],
+] as const)("runtime allows /topicbot in disabled topics for a %s only", async (_role, isAdmin, expectedRuns) => {
+    const commandProcess = jest.fn(async () => {});
+    const topicCommand = { name: "topic", process: commandProcess };
+    let text = "/topicbot allow 44";
+    const runtime = new ApplicationRuntime(
+        createDependencies({
+            storage: createTestStorage({
+                chatSettings: {
+                    getChatSettings: async () => null,
+                    updateSettings: async () => {},
+                    isTopicEnabled: async () => false,
+                    getDisabledTopicIds: async () => [44],
+                    setTopicEnabled: async () => {},
+                },
+            }),
+            moduleBuilders: [
+                () =>
+                    ({
+                        name: "Main",
+                        commands: [topicCommand],
+                        checkContext: () => (text.startsWith("osu topic") ? { command: topicCommand } : null),
+                    }) as never,
+            ],
+        })
+    );
+    await runtime.initialize();
+
+    expect(runtime.commandAliases.topicbot).toBe("osu topic");
+
+    await runtime.handleCommandAlias(
+        {
+            platform: "telegram",
+            externalSenderId: 1,
+            externalChatId: 2,
+            senderId: 1,
+            userId: 1,
+            chatId: 2,
+            topicId: 44,
+            isInGroupChat: true,
+            bindIdentity() {},
+            ensureUserInfoUpdated: async () => {},
+            checkFeature: async () => false,
+            applyTextOverrides(aliases: Record<string, string>) {
+                for (const [source, replacement] of Object.entries(aliases)) {
+                    if (text.startsWith(source)) {
+                        text = `${replacement}${text.slice(source.length)}`;
+                    }
+                }
+            },
+            isSenderAdmin: async () => isAdmin,
+        } as never,
+        "/topicbot",
+        "osu topic"
+    );
+
+    expect(text).toBe("osu topic allow 44");
+    expect(commandProcess).toHaveBeenCalledTimes(expectedRuns);
 });
 
 test("completed callbacks are removed from the shared runtime", async () => {

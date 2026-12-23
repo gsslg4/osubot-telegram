@@ -29,9 +29,16 @@ A fork of [Airkek/osubot-telegram](https://github.com/Airkek/osubot-telegram), w
 | --- | --- | --- | --- | --- |
 | `s` | Bancho | | `a` | Akatsuki |
 | `m` | **Morasooma** | | `ax` | Akatsuki!Relax |
-| `g` | Gatari | | `ap` | Akatsuki!AutoPilot |
-| `r` | Ripple | | `bl` | BeatLeader |
-| `rx` | Ripple!Relax | | `ss` | ScoreSaber |
+| `mx` | **Morasooma!Relax** (osu!std) | | `ap` | Akatsuki!AutoPilot |
+| `g` | Gatari | | `bl` | BeatLeader |
+| `r` | Ripple | | `ss` | ScoreSaber |
+| `rx` | Ripple!Relax | | | |
+
+### Telegram forum topics
+
+By default, the bot replies in every topic. Group administrators can disable replies in a specific topic without affecting other topics—for example, to keep a topic focused on discussion while still using the bot elsewhere in the group.
+
+Use `/topicbot deny` in a topic to disable replies there, or `/topicbot allow` to restore them. Add a topic ID to either command to change a different topic. `/topicbot list` shows the current topic and topics where replies are disabled. The General topic is recognized as topic ID `1` when Telegram marks the message as a topic message but omits its thread ID. Only Telegram group administrators can change these settings.
 
 Commands go as `<prefix> <command>`: `user`, `top`, `recent`, `compare`, `leaderboard`, `chat`, `find`, `nick`, `mode`. So `m u innerbloom` is a Morasooma profile, `m t` your own top scores there. `osu help` lists the rest.
 
@@ -59,6 +66,8 @@ osubot:
 | `INLINE_CARD_BASE_URL` | Where the Bot API server fetches rendered inline cards, e.g. `http://osubot:3000`. Without it inline results degrade to text. |
 
 Inline mode also has to be enabled for the bot in [@BotFather](https://t.me/BotFather) with `/setinline`.
+
+For Morasooma!Relax (`mx` / `ьч`), create an OAuth application in [Morasooma settings](https://morasooma.net/settings#oauth) and configure `MORASOOMA_CLIENT_ID` and `MORASOOMA_CLIENT_SECRET`.
 
 ## License
 

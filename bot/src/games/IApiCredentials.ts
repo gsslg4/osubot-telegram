@@ -1,19 +1,14 @@
-export interface IRuntimeConfig {
-    banchoAppId: number;
+export interface IApiCredentials {
+    banchoClientId: number;
     banchoClientSecret: string;
-
+    morasoomaClientId?: number;
+    morasoomaClientSecret?: string;
     /** Morasooma (g0v0-server) website root; the v2 API lives under `/api/v2`. */
     morasoomaApiBase?: string;
-
-    /** Morasooma OAuth client id; omit to use the anonymous, profile-only mode. */
+    /** Alias for morasoomaClientId used by the cookie-auth fork. */
     morasoomaAppId?: number;
-
-    /** Morasooma OAuth client secret; omit to use the anonymous, profile-only mode. */
-    morasoomaClientSecret?: string;
-
     /** Morasooma account name; signing in this way is what unlocks score endpoints. */
     morasoomaUsername?: string;
-
     /** Password for {@link morasoomaUsername}. */
     morasoomaPassword?: string;
 }
