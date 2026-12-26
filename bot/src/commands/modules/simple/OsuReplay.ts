@@ -255,6 +255,10 @@ export class OsuReplay extends Command {
                 return;
             }
 
+            if (ctx.messagePayload) {
+                await ctx.answer("").catch(() => {});
+            }
+
             const renderSettings: IRenderSettings = {
                 skin: settings.ordr_skin,
                 video: settings.ordr_video,

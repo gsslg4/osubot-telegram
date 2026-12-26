@@ -226,8 +226,13 @@ export class TelegramMessageContext extends BaseMessageContext {
         if (!this.messagePayload || this.callbackAnswered) {
             return;
         }
-        await this.tgCtx.answerCallbackQuery();
-        this.callbackAnswered = true;
+        try {
+            await this.tgCtx.answerCallbackQuery();
+        } catch {
+            // Ignore expired callback queries on long-running commands.
+        } finally {
+            this.callbackAnswered = true;
+        }
     }
 
     async isUserAdmin(accountId: number): Promise<boolean> {
