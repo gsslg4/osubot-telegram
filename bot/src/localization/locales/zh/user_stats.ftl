@@ -18,3 +18,5 @@ card-level = 等级
 card-supporter = 支持者
 card-hour-short = 小时
 card-minute-short = 分
+top-scores-card-header = 最佳成绩
+top-scores-card-subheader = { $player } · { $date }
