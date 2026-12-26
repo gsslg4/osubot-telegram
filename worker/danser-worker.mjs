@@ -127,12 +127,74 @@ async function ensureSkin(settings) {
     return "default";
 }
 
-function runDanser(replayPath, outName, skinName) {
+async function createJobSettings(jobId, settings) {
+    const settingsDir = path.join(DANSER_DIR !== "." ? DANSER_DIR : process.cwd(), "settings");
+    const baseFile = path.join(settingsDir, `${DANSER_SETTINGS}.json`);
+    const jobName = `_job_${jobId}`;
+    const jobFile = path.join(settingsDir, `${jobName}.json`);
+
+    try {
+        const raw = await fs.readFile(baseFile, "utf-8");
+        const cfg = JSON.parse(raw);
+
+        if (settings) {
+            cfg.Audio ??= {};
+            if (typeof settings.masterVolume === "number") {
+                cfg.Audio.GeneralVolume = Math.max(0, Math.min(1, settings.masterVolume / 100));
+            }
+            if (typeof settings.musicVolume === "number") {
+                cfg.Audio.MusicVolume = Math.max(0, Math.min(1, settings.musicVolume / 100));
+            }
+            if (typeof settings.effectsVolume === "number") {
+                cfg.Audio.SampleVolume = Math.max(0, Math.min(1, settings.effectsVolume / 100));
+            }
+
+            cfg.Playfield ??= {};
+            cfg.Playfield.Background ??= {};
+            if (typeof settings.video === "boolean") {
+                cfg.Playfield.Background.LoadVideos = settings.video;
+            }
+            if (typeof settings.storyboard === "boolean") {
+                cfg.Playfield.Background.LoadStoryboards = settings.storyboard;
+            }
+            if (typeof settings.dim === "number") {
+                cfg.Playfield.Background.Dim ??= {};
+                cfg.Playfield.Background.Dim.Normal = Math.max(0, Math.min(1, settings.dim / 100));
+            }
+
+            cfg.Gameplay ??= {};
+            if (typeof settings.pp_counter === "boolean") {
+                cfg.Gameplay.PPCounter ??= {};
+                cfg.Gameplay.PPCounter.Show = settings.pp_counter;
+            }
+            if (typeof settings.hit_counter === "boolean") {
+                cfg.Gameplay.HitCounter ??= {};
+                cfg.Gameplay.HitCounter.Show = settings.hit_counter;
+            }
+            if (typeof settings.strain_graph === "boolean") {
+                cfg.Gameplay.StrainGraph ??= {};
+                cfg.Gameplay.StrainGraph.Show = settings.strain_graph;
+            }
+            if (typeof settings.ur_counter === "boolean") {
+                cfg.Gameplay.HitErrorMeter ??= {};
+                cfg.Gameplay.HitErrorMeter.ShowUnstableRate = settings.ur_counter;
+            }
+        }
+
+        await fs.writeFile(jobFile, JSON.stringify(cfg, null, 2));
+        return { settingsName: jobName, jobFile };
+    } catch (err) {
+        console.warn(`Could not create per-job settings (${err.message}), using ${DANSER_SETTINGS}`);
+        return { settingsName: DANSER_SETTINGS, jobFile: null };
+    }
+}
+
+function runDanser(replayPath, outName, skinName, settingsName) {
     return new Promise((resolve, reject) => {
         const args = [
             "-replay", replayPath,
             "-out", outName,
-            "-settings", DANSER_SETTINGS,
+            "-settings", settingsName,
             "-noupdatecheck",
             "-quickstart",
         ];
@@ -155,11 +217,14 @@ function runDanser(replayPath, outName, skinName) {
 async function processJob(job) {
     const tmpReplay = path.join(os.tmpdir(), `osubot_${job.jobId}.osr`);
     const outFile = path.join(DANSER_OUT_DIR, `${job.jobId}.mp4`);
+    let jobSettingsFile = null;
     try {
         await fs.writeFile(tmpReplay, Buffer.from(job.replayBase64, "base64"));
         await ensureBeatmap(job.beatmapSetId);
         const skinName = await ensureSkin(job.settings);
-        await runDanser(tmpReplay, job.jobId, skinName);
+        const { settingsName, jobFile } = await createJobSettings(job.jobId, job.settings);
+        jobSettingsFile = jobFile;
+        await runDanser(tmpReplay, job.jobId, skinName, settingsName);
 
         const videoBuf = await fs.readFile(outFile);
         console.log(`Uploading rendered video (${(videoBuf.length / 1024 / 1024).toFixed(2)} MB)...`);
@@ -190,6 +255,9 @@ async function processJob(job) {
     } finally {
         await fs.rm(tmpReplay, { force: true }).catch(() => {});
         await fs.rm(outFile, { force: true }).catch(() => {});
+        if (jobSettingsFile) {
+            await fs.rm(jobSettingsFile, { force: true }).catch(() => {});
+        }
     }
 }
 
