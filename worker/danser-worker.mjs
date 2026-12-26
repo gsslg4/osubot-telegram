@@ -9,6 +9,9 @@ const WORKER_SECRET = process.env.WORKER_SECRET || "";
 const DANSER_BIN = process.env.DANSER_BIN || (process.platform === "win32" ? "danser-cli.exe" : "danser-cli");
 const DANSER_DIR = process.env.DANSER_DIR || path.dirname(DANSER_BIN);
 const DANSER_SONGS_DIR = process.env.DANSER_SONGS_DIR || "";
+const DANSER_SKINS_DIR =
+    process.env.DANSER_SKINS_DIR ||
+    (DANSER_SONGS_DIR ? path.join(path.dirname(DANSER_SONGS_DIR), "Skins") : "");
 const DANSER_OUT_DIR = process.env.DANSER_OUT_DIR || path.join(DANSER_DIR, "videos");
 const DANSER_SETTINGS = process.env.DANSER_SETTINGS || "default";
 
@@ -54,7 +57,77 @@ async function ensureBeatmap(beatmapSetId) {
     }
 }
 
-function runDanser(replayPath, outName, settings) {
+function extractArchive(archivePath, destDir) {
+    return new Promise((resolve, reject) => {
+        const cmd = process.platform === "win32" ? "powershell" : "unzip";
+        const args =
+            process.platform === "win32"
+                ? [
+                      "-NoProfile",
+                      "-Command",
+                      `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+                  ]
+                : ["-oq", archivePath, "-d", destDir];
+        const child = spawn(cmd, args, { stdio: "ignore" });
+        child.on("error", reject);
+        child.on("exit", (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`${cmd} exited with code ${code}`));
+        });
+    });
+}
+
+async function ensureSkin(settings) {
+    const rawSkin = String(settings?.skin || "").trim();
+    if (!rawSkin || rawSkin === "default" || !DANSER_SKINS_DIR) {
+        return "default";
+    }
+
+    const safeName = rawSkin.replace(/[<>:"/\\|?*]+/g, "_");
+    const targetDir = path.join(DANSER_SKINS_DIR, safeName);
+    try {
+        const stat = await fs.stat(targetDir);
+        if (stat.isDirectory()) {
+            return safeName;
+        }
+    } catch {
+        // Not present locally — try downloading from o!rdr
+    }
+
+    const urls = settings?.isSkinCustom
+        ? [
+              `https://apis.issou.best/ordr/customskins/${encodeURIComponent(rawSkin)}`,
+              `https://dl.issou.best/ordr/customskins/${encodeURIComponent(rawSkin)}.osk`,
+          ]
+        : [`https://dl.issou.best/ordr/skins/${encodeURIComponent(rawSkin)}.osk`];
+
+    const tmpZip = path.join(os.tmpdir(), `osubot_skin_${Date.now()}.zip`);
+    for (const url of urls) {
+        try {
+            console.log(`Downloading skin ${rawSkin} from ${url}...`);
+            const resp = await fetch(url, { redirect: "follow" });
+            if (!resp.ok) continue;
+            const buf = Buffer.from(await resp.arrayBuffer());
+            if (buf.length < 512) continue;
+
+            await fs.writeFile(tmpZip, buf);
+            await fs.mkdir(targetDir, { recursive: true });
+            await extractArchive(tmpZip, targetDir);
+            console.log(`Installed skin ${safeName} into ${targetDir}`);
+            return safeName;
+        } catch (err) {
+            console.warn(`Skin download failed (${url}):`, err.message);
+            await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+        } finally {
+            await fs.rm(tmpZip, { force: true }).catch(() => {});
+        }
+    }
+
+    console.warn(`Skin ${rawSkin} unavailable locally or on o!rdr, falling back to default`);
+    return "default";
+}
+
+function runDanser(replayPath, outName, skinName) {
     return new Promise((resolve, reject) => {
         const args = [
             "-replay", replayPath,
@@ -63,8 +136,8 @@ function runDanser(replayPath, outName, settings) {
             "-noupdatecheck",
             "-quickstart",
         ];
-        if (settings?.skin && settings.skin !== "default") {
-            args.push("-skin", settings.skin);
+        if (skinName && skinName !== "default") {
+            args.push("-skin", skinName);
         }
         console.log(`Spawning: ${DANSER_BIN} ${args.join(" ")}`);
         const child = spawn(DANSER_BIN, args, {
@@ -85,7 +158,8 @@ async function processJob(job) {
     try {
         await fs.writeFile(tmpReplay, Buffer.from(job.replayBase64, "base64"));
         await ensureBeatmap(job.beatmapSetId);
-        await runDanser(tmpReplay, job.jobId, job.settings);
+        const skinName = await ensureSkin(job.settings);
+        await runDanser(tmpReplay, job.jobId, skinName);
 
         const videoBuf = await fs.readFile(outFile);
         console.log(`Uploading rendered video (${(videoBuf.length / 1024 / 1024).toFixed(2)} MB)...`);
