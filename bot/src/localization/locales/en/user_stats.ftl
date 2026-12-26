@@ -18,3 +18,5 @@ card-level = Level
 card-supporter = Supporter
 card-hour-short = h
 card-minute-short = m
+top-scores-card-header = Top scores
+top-scores-card-subheader = { $player } · { $date }

@@ -18,3 +18,5 @@ card-level = Уровень
 card-supporter = Саппортер
 card-hour-short = ч
 card-minute-short = м
+top-scores-card-header = Лучшие скоры
+top-scores-card-subheader = { $player } · { $date }
