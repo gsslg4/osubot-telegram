@@ -13,6 +13,7 @@ import { IRenderSettings } from "games/osu/replays/rendering/IRenderSettings";
 import { IssouBestRenderer } from "games/osu/replays/rendering/IssouBestRenderer";
 import { OsrReplay } from "games/osu/replays/OsrReplay";
 import { ExperimentalRenderer } from "games/osu/replays/rendering/ExperimentalRenderer";
+import { RenderWorkerHub } from "games/osu/replays/rendering/RenderWorkerHub";
 import { decodeReplay, readReplayHeader } from "games/osu/performance/OfficialCalculator";
 
 export class OsuReplay extends Command {
@@ -271,7 +272,19 @@ export class OsuReplay extends Command {
             };
 
             await this.module.bot.storage.telemetry.logRenderStart(ctx, replay.mode, useExperimental);
-            const replayResponse = await renderer.render(file, renderSettings);
+            let replayResponse =
+                !useExperimental && RenderWorkerHub.shared.isOnline()
+                    ? await RenderWorkerHub.shared.render(file, renderSettings, {
+                          beatmapSetId: beatmap.setId,
+                          beatmapId: beatmap.id,
+                      })
+                    : undefined;
+            if (!replayResponse?.success) {
+                if (replayResponse && !replayResponse.success) {
+                    global.logger.warn(`Remote render worker failed (${replayResponse.error}), falling back to o!rdr`);
+                }
+                replayResponse = await renderer.render(file, renderSettings);
+            }
 
             if (replayResponse.success) {
                 await this.module.bot.storage.telemetry.logRenderSuccess(ctx, replay.mode, useExperimental);

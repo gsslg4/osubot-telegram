@@ -1,6 +1,7 @@
 import express, { Express, Request, Response } from "express";
 import { Server } from "node:http";
 import { InlineCardStore } from "application/InlineCardStore";
+import { RenderWorkerHub } from "games/osu/replays/rendering/RenderWorkerHub";
 
 export class ApplicationHttpServer {
     readonly app: Express;
@@ -32,6 +33,28 @@ export class ApplicationHttpServer {
             res.setHeader("Content-Type", "image/png");
             res.setHeader("Cache-Control", "no-store");
             return res.status(200).end(card);
+        });
+    }
+
+    registerRenderWorker(hub: RenderWorkerHub): void {
+        this.app.get("/render-worker/poll", (req: Request, res: Response) => {
+            hub.handlePoll(req, res);
+        });
+        this.app.post(
+            "/render-worker/result/:jobId",
+            express.raw({ type: "video/mp4", limit: "150mb" }),
+            (req: Request, res: Response) => {
+                hub.handleResult(req, res);
+            }
+        );
+        this.app.get("/render-videos/:id.mp4", (req: Request, res: Response) => {
+            const video = hub.getVideo(req.params.id);
+            if (!video) {
+                return res.status(404).end();
+            }
+            res.setHeader("Content-Type", "video/mp4");
+            res.setHeader("Cache-Control", "no-store");
+            return res.status(200).end(video);
         });
     }
 

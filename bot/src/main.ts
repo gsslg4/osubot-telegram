@@ -8,6 +8,7 @@ import { IRuntimeConfig } from "application/IRuntimeConfig";
 import { IPlatformAdapter } from "core/IPlatformAdapter";
 import { PlatformStorage } from "core/PlatformStorage";
 import { ApplicationHttpServer } from "application/ApplicationHttpServer";
+import { RenderWorkerHub } from "games/osu/replays/rendering/RenderWorkerHub";
 import { runtimePaths } from "application/RuntimePaths";
 import { FluentLocalizer } from "localization/FluentLocalizer";
 import { Platform } from "core/Platform";
@@ -115,6 +116,7 @@ async function main(): Promise<void> {
     runtime = ApplicationRuntime.create(runtimeConfig, storage, bots);
     await runtime.initialize();
     httpServer.registerInlineCards(runtime.inlineCards);
+    httpServer.registerRenderWorker(RenderWorkerHub.shared);
     httpServer.start();
     const started: IPlatformAdapter[] = [];
     try {
