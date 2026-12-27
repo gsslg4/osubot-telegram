@@ -9,11 +9,16 @@ const WORKER_SECRET = process.env.WORKER_SECRET || "";
 const DANSER_BIN = process.env.DANSER_BIN || (process.platform === "win32" ? "danser-cli.exe" : "danser-cli");
 const DANSER_DIR = process.env.DANSER_DIR || path.dirname(DANSER_BIN);
 const DANSER_SONGS_DIR = process.env.DANSER_SONGS_DIR || "";
+const DANSER_OSU_SONGS_DIR = process.env.DANSER_OSU_SONGS_DIR || "";
 const DANSER_SKINS_DIR =
     process.env.DANSER_SKINS_DIR ||
     (DANSER_SONGS_DIR ? path.join(path.dirname(DANSER_SONGS_DIR), "Skins") : "");
 const DANSER_OUT_DIR = process.env.DANSER_OUT_DIR || path.join(DANSER_DIR, "videos");
 const DANSER_SETTINGS = process.env.DANSER_SETTINGS || "default";
+const SONGS_CACHE_MAX_AGE_HOURS = Number(process.env.SONGS_CACHE_MAX_AGE_HOURS ?? 48);
+const CACHE_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+
+let isRendering = false;
 
 if (!WORKER_SECRET) {
     console.error("WORKER_SECRET env var is required");
@@ -22,21 +27,51 @@ if (!WORKER_SECRET) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function findBeatmapDir(dir, beatmapSetId) {
+    if (!dir) return null;
+    try {
+        const entries = await fs.readdir(dir, { withFileTypes: true });
+        const exact = String(beatmapSetId);
+        const prefix = `${beatmapSetId} `;
+        const match = entries.find(
+            (entry) => entry.isDirectory() && (entry.name === exact || entry.name.startsWith(prefix))
+        );
+        return match ? path.join(dir, match.name) : null;
+    } catch {
+        return null;
+    }
+}
+
+async function touchDir(dir) {
+    const now = new Date();
+    await fs.utimes(dir, now, now).catch(() => {});
+}
+
 async function ensureBeatmap(beatmapSetId) {
     if (!beatmapSetId || !DANSER_SONGS_DIR) {
         return;
     }
-    try {
-        const entries = await fs.readdir(DANSER_SONGS_DIR, { withFileTypes: true });
-        const prefix = `${beatmapSetId} `;
-        const exists = entries.some(
-            (entry) => entry.isDirectory() && (entry.name === String(beatmapSetId) || entry.name.startsWith(prefix))
-        );
-        if (exists) {
-            return;
-        }
-    } catch {
+    await fs.mkdir(DANSER_SONGS_DIR, { recursive: true }).catch(() => {});
+    const existing = await findBeatmapDir(DANSER_SONGS_DIR, beatmapSetId);
+    if (existing) {
+        await touchDir(existing);
         return;
+    }
+
+    if (DANSER_OSU_SONGS_DIR && path.resolve(DANSER_OSU_SONGS_DIR) !== path.resolve(DANSER_SONGS_DIR)) {
+        const localDir = await findBeatmapDir(DANSER_OSU_SONGS_DIR, beatmapSetId);
+        if (localDir) {
+            const destDir = path.join(DANSER_SONGS_DIR, path.basename(localDir));
+            try {
+                await fs.cp(localDir, destDir, { recursive: true });
+                await touchDir(destDir);
+                console.log(`Copied local beatmapset ${beatmapSetId} into ${destDir}`);
+                return;
+            } catch (err) {
+                console.warn(`Failed to copy local beatmapset ${beatmapSetId}:`, err.message);
+                await fs.rm(destDir, { recursive: true, force: true }).catch(() => {});
+            }
+        }
     }
 
     const targetDir = path.join(DANSER_SONGS_DIR, String(beatmapSetId));
@@ -76,17 +111,8 @@ async function ensureBeatmap(beatmapSetId) {
     }
 }
 
-function extractArchive(archivePath, destDir) {
+function runCmd(cmd, args) {
     return new Promise((resolve, reject) => {
-        const cmd = process.platform === "win32" ? "powershell" : "unzip";
-        const args =
-            process.platform === "win32"
-                ? [
-                      "-NoProfile",
-                      "-Command",
-                      `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
-                  ]
-                : ["-oq", archivePath, "-d", destDir];
         const child = spawn(cmd, args, { stdio: "ignore" });
         child.on("error", reject);
         child.on("exit", (code) => {
@@ -94,6 +120,24 @@ function extractArchive(archivePath, destDir) {
             else reject(new Error(`${cmd} exited with code ${code}`));
         });
     });
+}
+
+async function extractArchive(archivePath, destDir) {
+    if (process.platform === "win32") {
+        try {
+            await runCmd("tar", ["-xf", archivePath, "-C", destDir]);
+            return;
+        } catch (err) {
+            console.warn(`tar extract failed (${err.message}), falling back to PowerShell...`);
+            await runCmd("powershell", [
+                "-NoProfile",
+                "-Command",
+                `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+            ]);
+            return;
+        }
+    }
+    await runCmd("unzip", ["-oq", archivePath, "-d", destDir]);
 }
 
 async function ensureSkin(settings) {
@@ -155,6 +199,14 @@ async function createJobSettings(jobId, settings) {
     try {
         const raw = await fs.readFile(baseFile, "utf-8");
         const cfg = JSON.parse(raw);
+
+        cfg.General ??= {};
+        if (DANSER_SONGS_DIR) {
+            cfg.General.OsuSongsDir = DANSER_SONGS_DIR;
+        }
+        if (DANSER_SKINS_DIR) {
+            cfg.General.OsuSkinsDir = DANSER_SKINS_DIR;
+        }
 
         if (settings) {
             cfg.Audio ??= {};
@@ -308,9 +360,58 @@ async function reportLocalSkins() {
     }
 }
 
+async function cleanupOldEntries(dir, maxAgeMs, filterFn) {
+    try {
+        const entries = await fs.readdir(dir, { withFileTypes: true });
+        const cutoff = Date.now() - maxAgeMs;
+        let removed = 0;
+        for (const entry of entries) {
+            if (!filterFn(entry)) continue;
+            const fullPath = path.join(dir, entry.name);
+            try {
+                const stat = await fs.stat(fullPath);
+                if (stat.mtimeMs < cutoff) {
+                    await fs.rm(fullPath, { recursive: true, force: true });
+                    removed++;
+                }
+            } catch {}
+        }
+        return removed;
+    } catch {
+        return 0;
+    }
+}
+
+async function cleanupCache() {
+    if (isRendering) return;
+
+    if (
+        SONGS_CACHE_MAX_AGE_HOURS > 0 &&
+        DANSER_SONGS_DIR &&
+        DANSER_OSU_SONGS_DIR &&
+        path.resolve(DANSER_OSU_SONGS_DIR) !== path.resolve(DANSER_SONGS_DIR)
+    ) {
+        const removedMaps = await cleanupOldEntries(
+            DANSER_SONGS_DIR,
+            SONGS_CACHE_MAX_AGE_HOURS * 60 * 60 * 1000,
+            (e) => e.isDirectory()
+        );
+        if (removedMaps > 0) {
+            console.log(`Cleaned ${removedMaps} cached beatmap(s) older than ${SONGS_CACHE_MAX_AGE_HOURS}h`);
+        }
+    }
+
+    const oneHourMs = 60 * 60 * 1000;
+    const settingsDir = path.join(DANSER_DIR !== "." ? DANSER_DIR : process.cwd(), "settings");
+    await cleanupOldEntries(settingsDir, oneHourMs, (e) => e.isFile() && e.name.startsWith("_job_") && e.name.endsWith(".json"));
+    await cleanupOldEntries(DANSER_OUT_DIR, oneHourMs, (e) => e.isFile() && e.name.endsWith(".mp4"));
+}
+
 async function loop() {
     console.log(`danser worker connected to ${WORKER_URL} (${process.platform})`);
     await reportLocalSkins();
+    await cleanupCache();
+    setInterval(cleanupCache, CACHE_CLEANUP_INTERVAL_MS).unref();
     while (true) {
         try {
             const resp = await fetch(`${WORKER_URL}/render-worker/poll`, {
@@ -326,7 +427,12 @@ async function loop() {
             }
             const job = await resp.json();
             if (job?.jobId) {
-                await processJob(job);
+                isRendering = true;
+                try {
+                    await processJob(job);
+                } finally {
+                    isRendering = false;
+                }
             }
         } catch (err) {
             console.warn(`Poll error: ${err.message}, retrying in 5s...`);

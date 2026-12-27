@@ -53,7 +53,13 @@ export class SatoriCardContext {
         const needsCjk = elementContainsCjk(element);
         const fonts = await this.loadFonts(needsCjk);
         const svg = await satori(element, { width, height, fonts });
-        return Buffer.from(new Resvg(svg, { fitTo: { mode: "width", value: width * RENDER_SCALE } }).render().asPng());
+        const rendered = new Resvg(svg, { fitTo: { mode: "width", value: width * RENDER_SCALE } }).render();
+        return await sharp(rendered.pixels, {
+            raw: { width: rendered.width, height: rendered.height, channels: 4 },
+        })
+            .flatten({ background: "#161018" })
+            .jpeg({ quality: 92, mozjpeg: false })
+            .toBuffer();
     }
 
     async toDataUri(url: string | undefined, width: number): Promise<string | undefined> {
@@ -88,13 +94,11 @@ export class SatoriCardContext {
             if (!image?.length) {
                 return undefined;
             }
-            const [encoded, seed] = await Promise.all([
-                sharp(image)
-                    .resize({ width, withoutEnlargement: true })
-                    .jpeg({ quality: 84, mozjpeg: false })
-                    .toBuffer(),
-                withSeed ? extractSeedFromImage(image) : Promise.resolve(undefined),
-            ]);
+            const encoded = await sharp(image)
+                .resize({ width, withoutEnlargement: true })
+                .jpeg({ quality: 84, mozjpeg: false })
+                .toBuffer();
+            const seed = withSeed ? await extractSeedFromImage(encoded) : undefined;
             const value = {
                 dataUri: `data:image/jpeg;base64,${encoded.toString("base64")}`,
                 seed,

@@ -27,32 +27,42 @@ export class BeatmapCardRenderer {
     /** Инфо о карте: PP на 95/98/99/100% текущими модами. */
     async renderInfo(beatmap: IBeatmap): Promise<Buffer> {
         const calculator = new BanchoPerformanceCalculator(beatmap, beatmap.currentMods);
-        const pp: IBeatmapCardModel["pp"] = [];
+        const [preparedCover, results] = await Promise.all([
+            this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true),
+            Promise.all(
+                INFO_ACCURACIES.map((accuracy) => {
+                    const args = Util.createPPArgs(
+                        {
+                            acc: accuracy,
+                            combo: beatmap.maxCombo,
+                            hits: beatmap.hitObjectsCount,
+                            miss: 0,
+                            mods: beatmap.currentMods,
+                            counts: { 50: 0 },
+                        },
+                        beatmap.mode
+                    );
+                    return calculator.calculate(args);
+                })
+            ),
+        ]);
 
-        for (const accuracy of INFO_ACCURACIES) {
-            const args = Util.createPPArgs(
-                {
-                    acc: accuracy,
-                    combo: beatmap.maxCombo,
-                    hits: beatmap.hitObjectsCount,
-                    miss: 0,
-                    mods: beatmap.currentMods,
-                    counts: { 50: 0 },
-                },
-                beatmap.mode
-            );
-            const result = await calculator.calculate(args);
-            pp.push({ label: `${Math.round(accuracy * 100)}%`, value: result.pp.toFixed(0) });
-        }
+        const pp: IBeatmapCardModel["pp"] = INFO_ACCURACIES.map((accuracy, index) => ({
+            label: `${Math.round(accuracy * 100)}%`,
+            value: results[index].pp.toFixed(0),
+        }));
 
-        return await this.draw(beatmap, pp);
+        return await this.draw(beatmap, pp, undefined, preparedCover);
     }
 
     /** PP-карточка: один расчёт по тому, что попросил пользователь. */
     async renderPp(beatmap: IBeatmap, l: ILocalizer, args?: IPerformanceRequest): Promise<Buffer> {
         const calculator = new BanchoPerformanceCalculator(beatmap, beatmap.currentMods);
         const request = Util.createPPArgs(args, beatmap.mode);
-        const result = await calculator.calculate(request);
+        const [preparedCover, result] = await Promise.all([
+            this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true),
+            calculator.calculate(request),
+        ]);
 
         const parts: string[] = [];
         if (args?.acc !== undefined) {
@@ -68,13 +78,19 @@ export class BeatmapCardRenderer {
         return await this.draw(
             beatmap,
             [{ label: "PP", value: result.pp.toFixed(0) }],
-            parts.length > 0 ? parts.join(" · ") : undefined
+            parts.length > 0 ? parts.join(" · ") : undefined,
+            preparedCover
         );
     }
 
-    private async draw(beatmap: IBeatmap, pp: IBeatmapCardModel["pp"], note?: string): Promise<Buffer> {
-        const preparedCover = await this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true);
-        const palette = await buildMd3Palette(preparedCover?.seed);
+    private async draw(
+        beatmap: IBeatmap,
+        pp: IBeatmapCardModel["pp"],
+        note?: string,
+        preparedCover?: { dataUri: string; seed?: number }
+    ): Promise<Buffer> {
+        const cover = preparedCover ?? (await this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true));
+        const palette = await buildMd3Palette(cover?.seed);
         const stats = beatmap.stats as unknown as IBeatmapNumbers;
 
         const facts: IBeatmapCardModel["facts"] = [];
@@ -108,7 +124,7 @@ export class BeatmapCardRenderer {
             facts,
             pp,
             note,
-            cover: preparedCover?.dataUri,
+            cover: cover?.dataUri,
         };
 
         return await this.context.toPng(

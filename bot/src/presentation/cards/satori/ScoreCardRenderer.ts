@@ -29,9 +29,12 @@ export class ScoreCardRenderer {
     constructor(private readonly context: SatoriCardContext) {}
 
     async render(score: IGameScore, beatmap: IBeatmap, l: ILocalizer): Promise<Buffer> {
-        const preparedCover = await this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true);
+        const [preparedCover, pp] = await Promise.all([
+            this.context.prepareImage(beatmap.coverUrl, COVER_WIDTH, true),
+            resolveScorePp(score, new BanchoPerformanceCalculator(beatmap, score.mods)),
+        ]);
         const palette = await buildMd3Palette(preparedCover?.seed);
-        const model = await this.buildModel(score, beatmap, l, preparedCover?.dataUri);
+        const model = this.buildModel(score, beatmap, l, pp, preparedCover?.dataUri);
         return await this.context.toPng(
             OsuScoreCard({ model, palette }),
             SCORE_CARD_WIDTH,
@@ -39,13 +42,13 @@ export class ScoreCardRenderer {
         );
     }
 
-    private async buildModel(
+    private buildModel(
         score: IGameScore,
         beatmap: IBeatmap,
         l: ILocalizer,
+        pp: Awaited<ReturnType<typeof resolveScorePp>>,
         cover?: string
-    ): Promise<IScoreCardModel> {
-        const pp = await resolveScorePp(score, new BanchoPerformanceCalculator(beatmap, score.mods));
+    ): IScoreCardModel {
         const ppEntries: IScoreCardModel["pp"] = [];
         if (pp.actual !== undefined) {
             ppEntries.push({ label: "PP", value: pp.actual.toFixed(0) });

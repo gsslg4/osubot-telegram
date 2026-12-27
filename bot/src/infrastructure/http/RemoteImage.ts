@@ -2,6 +2,9 @@ import https from "node:https";
 import http from "node:http";
 import sharp from "sharp";
 
+const HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 32 });
+const HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 32 });
+
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 16_384;
 const MAX_IMAGE_PIXELS = MAX_IMAGE_DIMENSION ** 2;
@@ -28,6 +31,7 @@ async function requestImage(url: URL, redirectsLeft: number): Promise<Buffer> {
         const request = client.get(
             url,
             {
+                agent: url.protocol === "https:" ? HTTPS_AGENT : HTTP_AGENT,
                 headers: {
                     Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif",
                     "Accept-Encoding": "identity",
