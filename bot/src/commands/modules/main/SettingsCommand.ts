@@ -652,7 +652,7 @@ async function buildSkinSelector(settings: IUserSettings, pageNum: number, l: IL
     return buildLeveledPageKeyboard(settings.account_id, "render", l, rows);
 }
 
-const LOCAL_SKINS_PER_PAGE = 6;
+const LOCAL_SKINS_PER_PAGE = 4;
 
 function buildLocalSkinSelector(settings: IUserSettings, pageNum: number, l: ILocalizer): IKeyboard {
     const page: SettingsPage = "local_skins";
