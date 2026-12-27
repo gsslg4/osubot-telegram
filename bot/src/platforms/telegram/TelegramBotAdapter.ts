@@ -24,7 +24,7 @@ import { localizeError } from "core/errors/localizeError";
 import { UserNotFoundError } from "core/errors/UserNotFoundError";
 
 const INLINE_CACHE_SECONDS = 30;
-const INLINE_DEBOUNCE_MS = 450;
+const INLINE_DEBOUNCE_MS = 200;
 
 // Listing update types explicitly is what makes chat_member arrive, so every
 // other type the bot handles has to be named here too.

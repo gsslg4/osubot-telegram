@@ -534,7 +534,7 @@ export class ApplicationRuntime implements IBotRuntime {
         }
 
         const identity = nickname ? undefined : await this.storage.identities.resolveUser(externalUserId);
-        const INLINE_SERVER_TIMEOUT_MS = 7500;
+        const INLINE_SERVER_TIMEOUT_MS = 2500;
         const settled = await Promise.all(
             servers.map((server) =>
                 Promise.race([
@@ -622,30 +622,27 @@ ${profileUrl}`,
                     ? [scores[Math.min(place - 1, scores.length - 1)]]
                     : scores.slice(0, 10);
 
-                // Render cards for the first 3 plays so inline response stays well under Telegram's 10s limit;
-                // remaining plays up to 10 are returned as article entries.
                 const PHOTO_LIMIT = 1;
-                const maps = await Promise.all(
-                    selected.map(async (score) => {
-                        if (score.beatmap) {
-                            return score.beatmap;
-                        }
-                        const bm = await server.beatmapProvider.getBeatmapById(score.beatmapId, score.mode);
-                        await bm.applyMods(score.mods);
-                        return bm;
-                    })
-                );
+                const mapPromises = selected.map(async (score) => {
+                    if (score.beatmap) {
+                        return score.beatmap;
+                    }
+                    const bm = await server.beatmapProvider.getBeatmapById(score.beatmapId, score.mode);
+                    await bm.applyMods(score.mods);
+                    return bm;
+                });
 
-                const cards = await Promise.all(
-                    selected.slice(0, PHOTO_LIMIT).map(async (score, i) => {
-                        try {
-                            return await this.replies.inlineScoreCard(l, score, maps[i]);
-                        } catch (error) {
-                            global.logger.error(`Failed to render inline recent card for ${server.name}`, error);
-                            return undefined;
-                        }
-                    })
-                );
+                const cardPromises = selected.slice(0, PHOTO_LIMIT).map(async (score, i) => {
+                    try {
+                        const bm = await mapPromises[i];
+                        return await this.replies.inlineScoreCard(l, score, bm);
+                    } catch (error) {
+                        global.logger.error(`Failed to render inline recent card for ${server.name}`, error);
+                        return undefined;
+                    }
+                });
+
+                const [maps, cards] = await Promise.all([Promise.all(mapPromises), Promise.all(cardPromises)]);
 
                 return selected.map((score, i) => {
                     const map = maps[i];
