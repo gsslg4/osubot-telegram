@@ -27,9 +27,11 @@ async function ensureBeatmap(beatmapSetId) {
         return;
     }
     try {
-        const entries = await fs.readdir(DANSER_SONGS_DIR);
+        const entries = await fs.readdir(DANSER_SONGS_DIR, { withFileTypes: true });
         const prefix = `${beatmapSetId} `;
-        const exists = entries.some((name) => name === String(beatmapSetId) || name.startsWith(prefix) || name.startsWith(`${beatmapSetId}.`));
+        const exists = entries.some(
+            (entry) => entry.isDirectory() && (entry.name === String(beatmapSetId) || entry.name.startsWith(prefix))
+        );
         if (exists) {
             return;
         }
@@ -37,6 +39,8 @@ async function ensureBeatmap(beatmapSetId) {
         return;
     }
 
+    const targetDir = path.join(DANSER_SONGS_DIR, String(beatmapSetId));
+    const tmpZip = path.join(os.tmpdir(), `osubot_map_${beatmapSetId}_${Date.now()}.zip`);
     const mirrors = [
         `https://catboy.best/d/${beatmapSetId}`,
         `https://api.nerinyan.moe/d/${beatmapSetId}`,
@@ -48,11 +52,16 @@ async function ensureBeatmap(beatmapSetId) {
             if (!resp.ok) continue;
             const buf = Buffer.from(await resp.arrayBuffer());
             if (buf.length < 1024) continue;
-            await fs.writeFile(path.join(DANSER_SONGS_DIR, `${beatmapSetId}.osz`), buf);
-            console.log(`Saved ${beatmapSetId}.osz`);
+            await fs.writeFile(tmpZip, buf);
+            await fs.mkdir(targetDir, { recursive: true });
+            await extractArchive(tmpZip, targetDir);
+            console.log(`Extracted beatmapset ${beatmapSetId} into ${targetDir}`);
             return;
         } catch (err) {
             console.warn(`Mirror failed (${url}):`, err.message);
+            await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+        } finally {
+            await fs.rm(tmpZip, { force: true }).catch(() => {});
         }
     }
 }
