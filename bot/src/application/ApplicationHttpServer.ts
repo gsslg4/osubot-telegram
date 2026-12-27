@@ -37,6 +37,9 @@ export class ApplicationHttpServer {
     }
 
     registerRenderWorker(hub: RenderWorkerHub): void {
+        this.app.post("/render-worker/skins", (req: Request, res: Response) => {
+            hub.handleSkins(req, res);
+        });
         this.app.get("/render-worker/poll", (req: Request, res: Response) => {
             hub.handlePoll(req, res);
         });

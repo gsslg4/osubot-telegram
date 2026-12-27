@@ -44,6 +44,7 @@ export class RenderWorkerHub {
     private readonly active = new Map<string, ActiveJob>();
     private readonly videos = new Map<string, StoredVideo>();
     private waitingPoll?: WaitingPoll;
+    private localSkins: string[] = [];
 
     private get secret(): string {
         return process.env.RENDER_WORKER_SECRET?.trim() ?? "";
@@ -64,6 +65,31 @@ export class RenderWorkerHub {
         }
         const auth = req.headers.authorization;
         return auth === `Bearer ${expected}`;
+    }
+
+    getLocalSkins(): readonly string[] {
+        return this.localSkins;
+    }
+
+    handleSkins(req: Request, res: Response): void {
+        if (!this.isAuthorized(req)) {
+            res.status(401).json({ error: "Unauthorized" });
+            return;
+        }
+        const raw = (req.body as { skins?: unknown })?.skins;
+        if (!Array.isArray(raw)) {
+            res.status(400).json({ error: "skins array required" });
+            return;
+        }
+        this.localSkins = Array.from(
+            new Set(
+                raw
+                    .filter((s): s is string => typeof s === "string")
+                    .map((s) => s.trim())
+                    .filter((s) => s.length > 0)
+            )
+        ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+        res.status(200).json({ ok: true, count: this.localSkins.length });
     }
 
     handlePoll(req: Request, res: Response): void {
