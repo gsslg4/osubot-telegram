@@ -6,13 +6,14 @@ import { IKeyboard } from "presentation/keyboard/IKeyboard";
 import { IKeyboardRow } from "presentation/keyboard/IKeyboardRow";
 import { makeKeyboard } from "presentation/keyboard/makeKeyboard";
 import { OrdrSkinsProvider } from "games/osu/replays/rendering/OrdrSkinsProvider";
+import { RenderWorkerHub } from "games/osu/replays/rendering/RenderWorkerHub";
 import { ILocalizer } from "localization/ILocalizer";
 import { IChatSettings } from "core/IChatSettings";
 import { IUserSettings } from "core/IUserSettings";
 import { getContentOutputDefinition } from "core/ContentOutput";
 import { isContentOutputSupported } from "core/ContentOutput";
 
-type SettingsPageWithPageControl = "skin_sel";
+type SettingsPageWithPageControl = "skin_sel" | "local_skins";
 type SettingsPage = "home" | "render" | "render_advanced" | "language" | "output_type" | SettingsPageWithPageControl;
 type ToggleableSettingsKey =
     | "render_enabled"
@@ -44,6 +45,7 @@ type ToggleableChatSettingsKey =
 type GenericSettingsKey =
     | "content_output"
     | "ordr_skin"
+    | "local_skin"
     | "ordr_bgdim"
     | "ordr_master_volume"
     | "ordr_music_volume"
@@ -80,6 +82,7 @@ const SETTINGS_PAGE_PAYLOAD_NAMES = definePayloadNames<SettingsPage>({
     language: "lang",
     output_type: "outp",
     skin_sel: "skin",
+    local_skins: "lskn",
 });
 
 const TOGGLEABLE_SETTINGS_KEY_PAYLOAD_NAMES = definePayloadNames<ToggleableSettingsKey>({
@@ -104,6 +107,7 @@ const TOGGLEABLE_SETTINGS_KEY_PAYLOAD_NAMES = definePayloadNames<ToggleableSetti
 const GENERIC_SETTINGS_KEY_PAYLOAD_NAMES = definePayloadNames<GenericSettingsKey>({
     content_output: "cout",
     ordr_skin: "skin",
+    local_skin: "lskn",
     ordr_bgdim: "dim",
     ordr_master_volume: "mvol",
     ordr_music_volume: "uvol",
@@ -505,13 +509,6 @@ async function buildRenderPage(settings: IUserSettings, l: ILocalizer): Promise<
     const rows: IKeyboardRow[] = [
         [
             toggleableButton(settings.account_id, page, l.tr("auto-render"), "render_enabled", settings.render_enabled),
-            toggleableButton(
-                settings.account_id,
-                page,
-                l.tr("prefer-experimental-renderer"),
-                "experimental_renderer",
-                settings.experimental_renderer
-            ),
         ],
         [
             toggleableButton(settings.account_id, page, l.tr("background-video"), "ordr_video", settings.ordr_video),
@@ -523,7 +520,16 @@ async function buildRenderPage(settings: IUserSettings, l: ILocalizer): Promise<
                 settings.ordr_storyboard
             ),
         ],
-        [buildPageButton(settings.account_id, "skin_sel", l.tr("skin-button", { skin: skinName }))],
+        RenderWorkerHub.shared.getLocalSkins().length > 0
+            ? [
+                  buildPageButton(
+                      settings.account_id,
+                      "local_skins",
+                      `💻 Локальные скины (${RenderWorkerHub.shared.getLocalSkins().length})`
+                  ),
+                  buildPageButton(settings.account_id, "skin_sel", l.tr("skin-button", { skin: skinName })),
+              ]
+            : [buildPageButton(settings.account_id, "skin_sel", l.tr("skin-button", { skin: skinName }))],
         [
             genericSetButton(
                 settings.account_id,
@@ -642,6 +648,38 @@ async function buildSkinSelector(settings: IUserSettings, pageNum: number, l: IL
         },
     ]);
     rows.push(buildPaginationControl(settings.account_id, page, pageNum, res.maxPage));
+
+    return buildLeveledPageKeyboard(settings.account_id, "render", l, rows);
+}
+
+const LOCAL_SKINS_PER_PAGE = 10;
+
+function buildLocalSkinSelector(settings: IUserSettings, pageNum: number, l: ILocalizer): IKeyboard {
+    const page: SettingsPage = "local_skins";
+    const allSkins = RenderWorkerHub.shared.getLocalSkins();
+    const maxPage = Math.max(1, Math.ceil(allSkins.length / LOCAL_SKINS_PER_PAGE));
+    const safePage = Math.min(Math.max(1, pageNum), maxPage);
+    const start = (safePage - 1) * LOCAL_SKINS_PER_PAGE;
+    const slice = allSkins.slice(start, start + LOCAL_SKINS_PER_PAGE);
+
+    const rows: IKeyboardRow[] = [];
+    const skinButtons = slice.map((name, idx) => {
+        const globalIdx = start + idx;
+        const isSelected = !settings.ordr_is_skin_custom && settings.ordr_skin === name;
+        const label = name.length > 26 ? name.slice(0, 25) + "…" : name;
+        return {
+            text: `${isSelected ? "✅ " : ""}${label}`,
+            command: buildSetEvent(settings.account_id, page, "local_skin", `${globalIdx}:${safePage}`),
+        };
+    });
+    for (let i = 0; i < skinButtons.length; i += 2) {
+        rows.push(skinButtons.slice(i, i + 2));
+    }
+
+    rows.push([buildPageButton(settings.account_id, "skin_sel", "🌐 Скины o!rdr")]);
+    if (maxPage > 1) {
+        rows.push(buildPaginationControl(settings.account_id, page, safePage, maxPage));
+    }
 
     return buildLeveledPageKeyboard(settings.account_id, "render", l, rows);
 }
@@ -822,6 +860,10 @@ export class SettingsCommand extends Command {
                         answer = await buildSkinSelector(settings, pageNumber ?? 1, customCtx);
                         break;
                     }
+                    case "local_skins": {
+                        answer = buildLocalSkinSelector(settings, pageNumber ?? 1, customCtx);
+                        break;
+                    }
                 }
 
                 if (newMessage) {
@@ -944,6 +986,17 @@ export class SettingsCommand extends Command {
                             await ctx.edit(msg, {
                                 keyboard: buildCancelKeyboard(settings.account_id, "skin_sel", ctx),
                             });
+                            break;
+                        }
+                        case "local_skin": {
+                            const idx = Number(eventParams[4]);
+                            pageNum = Number(eventParams[5]) || 1;
+                            const chosen = RenderWorkerHub.shared.getLocalSkins()[idx];
+                            if (chosen) {
+                                settings.ordr_skin = chosen;
+                                settings.ordr_is_skin_custom = false;
+                                allowUpdate = true;
+                            }
                             break;
                         }
                         case "ordr_skin": {
