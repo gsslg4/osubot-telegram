@@ -127,6 +127,19 @@ export class TelegramMessageContext extends BaseMessageContext {
             const photo = Buffer.isBuffer(options.photo) ? new InputFile(options.photo) : options.photo;
             return await this.tgCtx.replyWithPhoto(photo, {
                 caption: text,
+                parse_mode: options?.parseMode,
+                message_thread_id: threadId,
+                reply_parameters: replyParams,
+                reply_markup: keyboard,
+            });
+        }
+        if (options?.animation) {
+            const animation = Buffer.isBuffer(options.animation)
+                ? new InputFile(options.animation, "rendering.mp4")
+                : options.animation;
+            return await this.tgCtx.replyWithAnimation(animation, {
+                caption: text,
+                parse_mode: options?.parseMode,
                 message_thread_id: threadId,
                 reply_parameters: replyParams,
                 reply_markup: keyboard,
@@ -139,6 +152,7 @@ export class TelegramMessageContext extends BaseMessageContext {
                 duration: options.video.duration,
                 supports_streaming: true,
                 caption: text,
+                parse_mode: options?.parseMode,
                 message_thread_id: threadId,
                 reply_parameters: replyParams,
                 reply_markup: keyboard,
@@ -146,6 +160,7 @@ export class TelegramMessageContext extends BaseMessageContext {
         }
         return await this.tgCtx.reply(text, {
             link_preview_options: { is_disabled: options?.dont_parse_links !== false },
+            parse_mode: options?.parseMode,
             message_thread_id: threadId,
             reply_parameters: replyParams,
             reply_markup: keyboard,
@@ -199,6 +214,57 @@ export class TelegramMessageContext extends BaseMessageContext {
                 throw new MessageNotModifiedError();
             }
             throw error;
+        }
+    }
+
+    async editSent(message: unknown, text: string, options?: ISendOptions): Promise<boolean> {
+        const msg = message as {
+            chat?: { id?: number };
+            message_id?: number;
+            animation?: unknown;
+            video?: unknown;
+            photo?: unknown;
+        };
+        const chatId = msg?.chat?.id;
+        const messageId = msg?.message_id;
+        if (!chatId || !messageId) {
+            return false;
+        }
+
+        const keyboard = await this.createKeyboard(options?.keyboard);
+        try {
+            if (options?.video) {
+                const video = InputMediaBuilder.video(new InputFile(new URL(options.video.url)), {
+                    width: options.video.width,
+                    height: options.video.height,
+                    duration: options.video.duration,
+                    supports_streaming: true,
+                    caption: text,
+                    parse_mode: options?.parseMode,
+                });
+                await this.tgCtx.api.editMessageMedia(chatId, messageId, video, { reply_markup: keyboard });
+                return true;
+            }
+            if (msg.animation || msg.video || msg.photo) {
+                await this.tgCtx.api.editMessageCaption(chatId, messageId, {
+                    caption: text,
+                    parse_mode: options?.parseMode,
+                    reply_markup: keyboard,
+                });
+                return true;
+            }
+            await this.tgCtx.api.editMessageText(chatId, messageId, text, {
+                link_preview_options: { is_disabled: options?.dont_parse_links !== false },
+                parse_mode: options?.parseMode,
+                reply_markup: keyboard,
+            });
+            return true;
+        } catch (error) {
+            if (error instanceof GrammyError && error.message.includes("message is not modified")) {
+                return true;
+            }
+            global.logger.warn("Failed to edit sent Telegram message", error);
+            return false;
         }
     }
 

@@ -1,6 +1,7 @@
 import { IMessageContext } from "core/IMessageContext";
 import { MediaFile } from "core/MediaFile";
 import fs from "fs/promises";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Command } from "commands/Command";
 import { SimpleCommandsModule } from "commands/modules/simple/SimpleCommandsModule";
@@ -15,8 +16,93 @@ import { OsrReplay } from "games/osu/replays/OsrReplay";
 import { ExperimentalRenderer } from "games/osu/replays/rendering/ExperimentalRenderer";
 import { RenderWorkerHub } from "games/osu/replays/rendering/RenderWorkerHub";
 import { decodeReplay, readReplayHeader } from "games/osu/performance/OfficialCalculator";
+import { runtimePaths } from "application/RuntimePaths";
+import { BanchoPerformanceCalculator } from "games/osu/performance/bancho/BanchoPerformanceCalculator";
+import { resolveScorePp, shouldDisplayPpEstimate } from "games/osu/performance/PPDisplay";
+import { IBeatmap } from "games/IBeatmap";
+import { IScorePpDisplay } from "games/osu/performance/IScorePpDisplay";
+
+function escapeHtml(text: string): string {
+    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function buildRenderVideoCaption(
+    replay: OsrReplay,
+    beatmap: IBeatmap,
+    pp: IScorePpDisplay,
+    ctx: IMessageContext
+): string {
+    const beatmapUrl = beatmap.url ?? `https://osu.ppy.sh/b/${beatmap.id}`;
+    const stats = beatmap.stats as unknown as {
+        stars?: number;
+        bpm?: number;
+        ar?: number;
+        cs?: number;
+        od?: number;
+        hp?: number;
+    };
+
+    const metaParts: string[] = [];
+    if (beatmap.author) metaParts.push(`<i>by ${escapeHtml(beatmap.author)}</i>`);
+    if (beatmap.status) metaParts.push(escapeHtml(beatmap.status));
+    if (stats?.stars !== undefined) metaParts.push(`★ ${stats.stars.toFixed(2)}`);
+    if (stats?.bpm !== undefined) metaParts.push(`${Math.round(stats.bpm)} BPM`);
+
+    const diffParts: string[] = [];
+    for (const [label, val] of [
+        ["CS", stats?.cs],
+        ["AR", stats?.ar],
+        ["OD", stats?.od],
+        ["HP", stats?.hp],
+    ] as const) {
+        if (val !== undefined) {
+            diffParts.push(`${label} ${Util.round(val, 1)}`);
+        }
+    }
+
+    const acc = `${(replay.accuracy() * 100).toFixed(2)}%`;
+    const ppMain = pp.actual !== undefined ? `<b>${pp.actual.toFixed(0)}pp</b>` : undefined;
+    const ppFc = shouldDisplayPpEstimate(pp.actual, pp.calculated, pp.fc)
+        ? `(${pp.fc.toFixed(0)}pp FC)`
+        : undefined;
+    const ppStr = [ppMain, ppFc].filter(Boolean).join(" ");
+    const modsStr = escapeHtml(replay.mods?.toString() || "NM");
+
+    const scoreHeader = [
+        `<b>${escapeHtml(replay.player)}</b>`,
+        `<b>${escapeHtml(replay.rank ?? "?")}</b>`,
+        `<b>${acc}</b>`,
+        ppStr,
+        modsStr,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+
+    const comboStr = Util.formatCombo(replay.combo, beatmap.maxCombo);
+    const scoreStr = replay.score?.toLocaleString() ?? "0";
+    const hitsStr = replay.counts
+        .getCountNames(ctx)
+        .map((c) => c.value ?? 0)
+        .join(" / ");
+
+    const headerLines = [
+        `<a href="${escapeHtml(beatmapUrl)}"><b>${escapeHtml(beatmap.artist)} - ${escapeHtml(beatmap.title)} [${escapeHtml(beatmap.version)}]</b></a>`,
+        metaParts.join(" · "),
+        diffParts.join(" · "),
+    ].filter(Boolean);
+
+    const quoteLines = [
+        scoreHeader,
+        `Combo: <b>${escapeHtml(comboStr)}</b> · Score: <b>${escapeHtml(scoreStr)}</b>`,
+        escapeHtml(hitsStr),
+    ];
+
+    return `${headerLines.join("\n")}\n\n<blockquote>${quoteLines.join("\n")}</blockquote>`;
+}
 
 export class OsuReplay extends Command {
+    private static cachedRenderingAnimationId?: string;
+    private static cachedRenderingAnimationBuf?: Buffer;
     renderer: IReplayRenderer;
     experimental_renderer: IReplayRenderer;
     rate = {};
@@ -144,7 +230,7 @@ export class OsuReplay extends Command {
             }
             const keyboard = makeKeyboard(keyboardRows);
             let renderAdditional = canRender
-                ? "\n\n" + ctx.tr("render-in-progress")
+                ? ""
                 : ctx.messagePayload
                   ? ctx.tr("cant-render")
                   : "";
@@ -244,20 +330,32 @@ export class OsuReplay extends Command {
                 );
                 fullBody = renderHeader + replyData.text + renderAdditional;
                 cover = replyData.photo;
+                await ctx.reply(fullBody, {
+                    photo: cover,
+                    keyboard,
+                });
             }
-
-            await ctx.reply(fullBody, {
-                photo: !ctx.messagePayload ? cover : undefined,
-                keyboard: !ctx.messagePayload ? keyboard : undefined,
-            });
             module.bot.chatBeatmaps.setMap(ctx.chatId, beatmap);
 
             if (!needRender) {
+                if (ctx.messagePayload && fullBody) {
+                    await ctx.reply(fullBody);
+                }
                 return;
             }
 
             if (ctx.messagePayload) {
                 await ctx.answer("").catch(() => {});
+            }
+
+            const waitingText = useExperimental
+                ? `rendering...\n${ctx.tr("experimental-renderer-warning")}`
+                : "rendering...";
+            const animation = ctx.platform === "telegram" ? await this.getRenderingAnimation() : undefined;
+            const sentRenderMsg = await ctx.reply(waitingText, { animation });
+            const sentAnimId = (sentRenderMsg as { animation?: { file_id?: string } } | undefined)?.animation?.file_id;
+            if (sentAnimId) {
+                OsuReplay.cachedRenderingAnimationId = sentAnimId;
             }
 
             const renderSettings: IRenderSettings = {
@@ -277,6 +375,9 @@ export class OsuReplay extends Command {
             };
 
             await this.module.bot.storage.telemetry.logRenderStart(ctx, replay.mode, useExperimental);
+            const ppPromise = resolveScorePp(replay, new BanchoPerformanceCalculator(beatmap, replay.mods)).catch(
+                () => ({}) as IScorePpDisplay
+            );
             let replayResponse =
                 !useExperimental && RenderWorkerHub.shared.isOnline()
                     ? await RenderWorkerHub.shared.render(file, renderSettings, {
@@ -293,14 +394,24 @@ export class OsuReplay extends Command {
 
             if (replayResponse.success) {
                 await this.module.bot.storage.telemetry.logRenderSuccess(ctx, replay.mode, useExperimental);
-                await ctx.reply("", {
-                    video: {
-                        url: replayResponse.video.url,
-                        width: replayResponse.video.width,
-                        height: replayResponse.video.height,
-                        duration: Math.ceil(beatmap.stats.length),
-                    },
-                });
+                const pp = await ppPromise;
+                const caption = buildRenderVideoCaption(replay, beatmap, pp, ctx);
+                const videoMeta = {
+                    url: replayResponse.video.url,
+                    width: replayResponse.video.width,
+                    height: replayResponse.video.height,
+                    duration: Math.ceil(beatmap.stats.length),
+                };
+                const edited =
+                    sentRenderMsg && ctx.editSent
+                        ? await ctx.editSent(sentRenderMsg, caption, { video: videoMeta, parseMode: "HTML" })
+                        : false;
+                if (!edited) {
+                    await ctx.reply(caption, {
+                        video: videoMeta,
+                        parseMode: "HTML",
+                    });
+                }
             } else {
                 await this.module.bot.storage.telemetry.logRenderFailed(
                     ctx,
@@ -309,38 +420,39 @@ export class OsuReplay extends Command {
                     useExperimental
                 );
                 this.removeLimit(ctx.senderId);
+                let errorText: string;
+                let errorKeyboard: IKeyboard = undefined;
                 if (replayResponse.error.includes("This replay is already rendering or in queue")) {
-                    let text = ctx.tr("already-rendering-warning");
-                    let keyboard: IKeyboard = undefined;
+                    errorText = ctx.tr("already-rendering-warning");
                     if (ctx.isInGroupChat) {
-                        text += "\n\n";
-                        text += ctx.tr("already-rendering-warning-chat");
-                        keyboard = [[{ text: ctx.tr("chat-settings-button"), command: "osu settings" }]];
+                        errorText += "\n\n" + ctx.tr("already-rendering-warning-chat");
+                        errorKeyboard = [[{ text: ctx.tr("chat-settings-button"), command: "osu settings" }]];
                     }
-                    await ctx.reply(text, {
-                        keyboard: keyboard,
-                    });
                 } else if (replayResponse.error.includes("This player is banned from o!rdr")) {
-                    await ctx.reply(ctx.tr("ordr-ban-warning"));
+                    errorText = ctx.tr("ordr-ban-warning");
                 } else if (replayResponse.error.includes("o!rdr is not ready to take render jobs at the moment")) {
                     const rendererName = useExperimental ? "experimental" : "o!rdr";
-                    await ctx.reply(
-                        ctx.tr("renderer-unavailable", {
-                            renderer: rendererName,
-                        })
-                    );
+                    errorText = ctx.tr("renderer-unavailable", {
+                        renderer: rendererName,
+                    });
                 } else if (replayResponse.error.includes("This skin does not exist")) {
                     const settings = await ctx.userSettings(true);
                     settings.ordr_skin = "whitecatCK1.0";
                     settings.ordr_is_skin_custom = false;
                     await ctx.updateUserSettings(settings);
-                    await ctx.reply(ctx.tr("renderer-unknown-skin-restored-default"));
+                    errorText = ctx.tr("renderer-unknown-skin-restored-default");
                 } else {
-                    await ctx.reply(
-                        ctx.tr("render-error-text", {
-                            error: replayResponse.error,
-                        })
-                    );
+                    errorText = ctx.tr("render-error-text", {
+                        error: replayResponse.error,
+                    });
+                }
+
+                const edited =
+                    sentRenderMsg && ctx.editSent
+                        ? await ctx.editSent(sentRenderMsg, errorText, { keyboard: errorKeyboard })
+                        : false;
+                if (!edited) {
+                    await ctx.reply(errorText, { keyboard: errorKeyboard });
                 }
             }
         });
@@ -407,5 +519,22 @@ export class OsuReplay extends Command {
 
     private removeLimit(user: number) {
         this.rate[user] = 0;
+    }
+
+    private async getRenderingAnimation(): Promise<MediaFile | undefined> {
+        if (OsuReplay.cachedRenderingAnimationId) {
+            return OsuReplay.cachedRenderingAnimationId;
+        }
+        if (!OsuReplay.cachedRenderingAnimationBuf) {
+            try {
+                OsuReplay.cachedRenderingAnimationBuf = await fs.readFile(
+                    path.join(runtimePaths.assets, "rendering.mp4")
+                );
+            } catch (error) {
+                global.logger.warn("Rendering animation asset missing", error);
+                return undefined;
+            }
+        }
+        return OsuReplay.cachedRenderingAnimationBuf;
     }
 }

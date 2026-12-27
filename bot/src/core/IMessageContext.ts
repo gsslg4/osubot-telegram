@@ -43,6 +43,7 @@ export interface IMessageContext extends ILocalizer {
     send(text: string, options?: ISendOptions, replyTo?: number): Promise<unknown>;
     remove(): Promise<unknown>;
     edit(text: string, options?: ISendOptions): Promise<void>;
+    editSent?(message: unknown, text: string, options?: ISendOptions): Promise<boolean>;
     editMarkup(keyboard: IKeyboard): Promise<unknown>;
     answer(text: string): Promise<true | void>;
     acknowledge(): Promise<void>;

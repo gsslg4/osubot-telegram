@@ -6,5 +6,7 @@ export interface ISendOptions {
     keyboard?: IKeyboard;
     photo?: MediaFile;
     video?: IVideoMetadata;
+    animation?: MediaFile;
+    parseMode?: "HTML";
     dont_parse_links?: boolean;
 }
