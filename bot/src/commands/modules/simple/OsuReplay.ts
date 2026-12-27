@@ -155,7 +155,8 @@ export class OsuReplay extends Command {
             let needRender = canRender;
             if (
                 needRender &&
-                !(useExperimental && ctx.isFromOwner) // allow admin to use experimental renderer without timeout
+                !(useExperimental && ctx.isFromOwner) &&
+                !(!useExperimental && RenderWorkerHub.shared.isOnline())
             ) {
                 if (this.checkLimit(ctx.senderId)) {
                     needRender = false;
