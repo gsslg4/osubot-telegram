@@ -1,5 +1,6 @@
 import satori from "satori";
 import { Resvg } from "@resvg/resvg-js";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
@@ -11,6 +12,8 @@ const IMAGE_TIMEOUT_MS = 2200;
 const RENDER_SCALE = 2;
 const IMAGE_CACHE_TTL_MS = 15 * 60 * 1000;
 const IMAGE_CACHE_LIMIT = 150;
+const CARD_CACHE_TTL_MS = 3 * 60 * 1000;
+const CARD_CACHE_LIMIT = 100;
 const CJK_RE = /[⺀-鿿぀-ヿ가-힯豈-﫿＀-￯]/;
 
 const BASE_FONT_SPECS: Array<{ name: string; file: string; weights: readonly number[] }> = [
@@ -22,9 +25,52 @@ const BASE_FONT_SPECS: Array<{ name: string; file: string; weights: readonly num
 
 type SatoriFont = Parameters<typeof satori>[1]["fonts"][number];
 
-interface CachedImage {
-    value: { dataUri: string; seed?: number };
+interface CacheEntry<T> {
+    value: T;
     expiresAt: number;
+}
+
+function getCached<T>(cache: Map<string, CacheEntry<T>>, key: string): T | undefined {
+    const entry = cache.get(key);
+    if (!entry) {
+        return undefined;
+    }
+    if (entry.expiresAt <= Date.now()) {
+        cache.delete(key);
+        return undefined;
+    }
+    cache.delete(key);
+    cache.set(key, entry);
+    return entry.value;
+}
+
+function setCached<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T, limit: number, ttlMs: number): void {
+    const now = Date.now();
+    if (cache.size >= limit) {
+        for (const [k, entry] of cache) {
+            if (entry.expiresAt <= now) {
+                cache.delete(k);
+            }
+        }
+        if (cache.size >= limit) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) {
+                cache.delete(oldest);
+            }
+        }
+    }
+    cache.set(key, { value, expiresAt: now + ttlMs });
+}
+
+function buildCardCacheKey(element: React.ReactElement, width: number, height: number): string | undefined {
+    try {
+        const serialized = JSON.stringify({ width, height, element }, (_key, val) =>
+            typeof val === "function" ? `[fn:${val.name || "anon"}]` : val
+        );
+        return createHash("sha1").update(serialized).digest("hex");
+    } catch {
+        return undefined;
+    }
 }
 
 function elementContainsCjk(node: unknown): boolean {
@@ -47,19 +93,33 @@ function elementContainsCjk(node: unknown): boolean {
 export class SatoriCardContext {
     private baseFonts?: SatoriFont[];
     private cjkFont?: SatoriFont;
-    private readonly imageCache = new Map<string, CachedImage>();
+    private readonly imageCache = new Map<string, CacheEntry<{ dataUri: string; seed?: number }>>();
+    private readonly cardCache = new Map<string, CacheEntry<Buffer>>();
 
     async toPng(element: React.ReactElement, width: number, height: number): Promise<Buffer> {
+        const cacheKey = buildCardCacheKey(element, width, height);
+        if (cacheKey) {
+            const cached = getCached(this.cardCache, cacheKey);
+            if (cached) {
+                return cached;
+            }
+        }
+
         const needsCjk = elementContainsCjk(element);
         const fonts = await this.loadFonts(needsCjk);
         const svg = await satori(element, { width, height, fonts });
         const rendered = new Resvg(svg, { fitTo: { mode: "width", value: width * RENDER_SCALE } }).render();
-        return await sharp(rendered.pixels, {
+        const buffer = await sharp(rendered.pixels, {
             raw: { width: rendered.width, height: rendered.height, channels: 4 },
         })
             .flatten({ background: "#161018" })
             .jpeg({ quality: 92, mozjpeg: false })
             .toBuffer();
+
+        if (cacheKey) {
+            setCached(this.cardCache, cacheKey, buffer, CARD_CACHE_LIMIT, CARD_CACHE_TTL_MS);
+        }
+        return buffer;
     }
 
     async toDataUri(url: string | undefined, width: number): Promise<string | undefined> {
@@ -76,12 +136,9 @@ export class SatoriCardContext {
             return undefined;
         }
         const cacheKey = `${url}|${width}|${withSeed ? 1 : 0}`;
-        const cached = this.imageCache.get(cacheKey);
-        if (cached && cached.expiresAt > Date.now()) {
-            return cached.value;
-        }
+        const cached = getCached(this.imageCache, cacheKey);
         if (cached) {
-            this.imageCache.delete(cacheKey);
+            return cached;
         }
 
         try {
@@ -103,30 +160,12 @@ export class SatoriCardContext {
                 dataUri: `data:image/jpeg;base64,${encoded.toString("base64")}`,
                 seed,
             };
-            this.rememberImage(cacheKey, value);
+            setCached(this.imageCache, cacheKey, value, IMAGE_CACHE_LIMIT, IMAGE_CACHE_TTL_MS);
             return value;
         } catch (error) {
             global.logger.warn(`Failed to prepare a card image from ${url}`, error);
             return undefined;
         }
-    }
-
-    private rememberImage(key: string, value: { dataUri: string; seed?: number }): void {
-        const now = Date.now();
-        if (this.imageCache.size >= IMAGE_CACHE_LIMIT) {
-            for (const [k, entry] of this.imageCache) {
-                if (entry.expiresAt <= now) {
-                    this.imageCache.delete(k);
-                }
-            }
-            if (this.imageCache.size >= IMAGE_CACHE_LIMIT) {
-                const oldest = this.imageCache.keys().next().value;
-                if (oldest !== undefined) {
-                    this.imageCache.delete(oldest);
-                }
-            }
-        }
-        this.imageCache.set(key, { value, expiresAt: now + IMAGE_CACHE_TTL_MS });
     }
 
     private async loadFonts(includeCjk: boolean): Promise<SatoriFont[]> {
