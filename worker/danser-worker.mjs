@@ -201,10 +201,15 @@ async function createJobSettings(jobId, settings) {
         }
 
         await fs.writeFile(jobFile, JSON.stringify(cfg, null, 2));
-        return { settingsName: jobName, jobFile };
+        return {
+            settingsName: jobName,
+            jobFile,
+            width: Number(cfg?.Recording?.FrameWidth) || 1280,
+            height: Number(cfg?.Recording?.FrameHeight) || 720,
+        };
     } catch (err) {
         console.warn(`Could not create per-job settings (${err.message}), using ${DANSER_SETTINGS}`);
-        return { settingsName: DANSER_SETTINGS, jobFile: null };
+        return { settingsName: DANSER_SETTINGS, jobFile: null, width: 1280, height: 720 };
     }
 }
 
@@ -241,7 +246,7 @@ async function processJob(job) {
         await fs.writeFile(tmpReplay, Buffer.from(job.replayBase64, "base64"));
         await ensureBeatmap(job.beatmapSetId);
         const skinName = await ensureSkin(job.settings);
-        const { settingsName, jobFile } = await createJobSettings(job.jobId, job.settings);
+        const { settingsName, jobFile, width, height } = await createJobSettings(job.jobId, job.settings);
         jobSettingsFile = jobFile;
         await runDanser(tmpReplay, job.jobId, skinName, settingsName);
 
@@ -252,8 +257,8 @@ async function processJob(job) {
             headers: {
                 Authorization: `Bearer ${WORKER_SECRET}`,
                 "Content-Type": "video/mp4",
-                "X-Video-Width": "1920",
-                "X-Video-Height": "1080",
+                "X-Video-Width": String(width),
+                "X-Video-Height": String(height),
             },
             body: videoBuf,
         });
