@@ -412,8 +412,14 @@ async function loop() {
     await reportLocalSkins();
     await cleanupCache();
     setInterval(cleanupCache, CACHE_CLEANUP_INTERVAL_MS).unref();
+    setInterval(() => void reportLocalSkins(), 5 * 60 * 1000).unref();
+    let resyncSkins = false;
     while (true) {
         try {
+            if (resyncSkins) {
+                await reportLocalSkins();
+                resyncSkins = false;
+            }
             const resp = await fetch(`${WORKER_URL}/render-worker/poll`, {
                 headers: { Authorization: `Bearer ${WORKER_SECRET}` },
             });
@@ -422,6 +428,7 @@ async function loop() {
             }
             if (!resp.ok) {
                 console.warn(`Poll HTTP ${resp.status}, retrying in 5s...`);
+                resyncSkins = true;
                 await sleep(5000);
                 continue;
             }
@@ -436,6 +443,7 @@ async function loop() {
             }
         } catch (err) {
             console.warn(`Poll error: ${err.message}, retrying in 5s...`);
+            resyncSkins = true;
             await sleep(5000);
         }
     }
