@@ -261,8 +261,32 @@ async function processJob(job) {
     }
 }
 
+async function reportLocalSkins() {
+    if (!DANSER_SKINS_DIR) {
+        return;
+    }
+    try {
+        const entries = await fs.readdir(DANSER_SKINS_DIR, { withFileTypes: true });
+        const skins = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+        const resp = await fetch(`${WORKER_URL}/render-worker/skins`, {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${WORKER_SECRET}`,
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ skins }),
+        });
+        if (resp.ok) {
+            console.log(`Synced ${skins.length} local skins to bot`);
+        }
+    } catch (err) {
+        console.warn(`Could not sync local skins:`, err.message);
+    }
+}
+
 async function loop() {
     console.log(`danser worker connected to ${WORKER_URL} (${process.platform})`);
+    await reportLocalSkins();
     while (true) {
         try {
             const resp = await fetch(`${WORKER_URL}/render-worker/poll`, {
