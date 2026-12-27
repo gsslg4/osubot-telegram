@@ -44,14 +44,24 @@ async function ensureBeatmap(beatmapSetId) {
     const mirrors = [
         `https://catboy.best/d/${beatmapSetId}`,
         `https://api.nerinyan.moe/d/${beatmapSetId}`,
+        `https://osu.direct/api/d/${beatmapSetId}`,
     ];
     for (const url of mirrors) {
         try {
             console.log(`Downloading beatmapset ${beatmapSetId} from ${url}...`);
-            const resp = await fetch(url, { redirect: "follow" });
-            if (!resp.ok) continue;
+            const resp = await fetch(url, {
+                redirect: "follow",
+                headers: { "User-Agent": "osubot-danser-worker/1.0" },
+            });
+            if (!resp.ok) {
+                console.warn(`Mirror returned HTTP ${resp.status} (${url})`);
+                continue;
+            }
             const buf = Buffer.from(await resp.arrayBuffer());
-            if (buf.length < 1024) continue;
+            if (buf.length < 1024) {
+                console.warn(`Mirror returned tiny body (${buf.length}B) (${url})`);
+                continue;
+            }
             await fs.writeFile(tmpZip, buf);
             await fs.mkdir(targetDir, { recursive: true });
             await extractArchive(tmpZip, targetDir);
