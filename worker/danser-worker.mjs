@@ -13,6 +13,7 @@ const DANSER_OSU_SONGS_DIR = process.env.DANSER_OSU_SONGS_DIR || "";
 const DANSER_SKINS_DIR =
     process.env.DANSER_SKINS_DIR ||
     (DANSER_SONGS_DIR ? path.join(path.dirname(DANSER_SONGS_DIR), "Skins") : "");
+const LAZER_EXPORTS_DIR = process.env.LAZER_EXPORTS_DIR || "";
 const DANSER_OUT_DIR = process.env.DANSER_OUT_DIR || path.join(DANSER_DIR, "videos");
 const DANSER_SETTINGS = process.env.DANSER_SETTINGS || "default";
 const SONGS_CACHE_MAX_AGE_HOURS = Number(process.env.SONGS_CACHE_MAX_AGE_HOURS ?? 48);
@@ -337,11 +338,43 @@ async function processJob(job) {
     }
 }
 
+async function importLazerExportedSkins() {
+    if (!LAZER_EXPORTS_DIR || !DANSER_SKINS_DIR) {
+        return;
+    }
+    try {
+        await fs.mkdir(DANSER_SKINS_DIR, { recursive: true });
+        const entries = await fs.readdir(LAZER_EXPORTS_DIR, { withFileTypes: true });
+        for (const entry of entries) {
+            if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".osk")) continue;
+            const rawName = entry.name.slice(0, -4).trim();
+            const safeName = rawName.replace(/[<>:"/\\|?*]+/g, "_");
+            if (!safeName) continue;
+            const targetDir = path.join(DANSER_SKINS_DIR, safeName);
+            const exists = await fs.stat(targetDir).then((s) => s.isDirectory()).catch(() => false);
+            if (exists) continue;
+            const oskPath = path.join(LAZER_EXPORTS_DIR, entry.name);
+            try {
+                await fs.mkdir(targetDir, { recursive: true });
+                await extractArchive(oskPath, targetDir);
+                console.log(`Imported lazer skin ${safeName} from exports`);
+            } catch (err) {
+                console.warn(`Failed to import lazer skin ${entry.name}:`, err.message);
+                await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+            }
+        }
+    } catch {
+        // exports folder missing or unreadable
+    }
+}
+
 async function reportLocalSkins() {
     if (!DANSER_SKINS_DIR) {
         return;
     }
     try {
+        await fs.mkdir(DANSER_SKINS_DIR, { recursive: true });
+        await importLazerExportedSkins();
         const entries = await fs.readdir(DANSER_SKINS_DIR, { withFileTypes: true });
         const skins = entries.filter((e) => e.isDirectory()).map((e) => e.name);
         const resp = await fetch(`${WORKER_URL}/render-worker/skins`, {
